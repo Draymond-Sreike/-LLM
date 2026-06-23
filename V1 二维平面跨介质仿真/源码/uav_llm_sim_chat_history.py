@@ -60,13 +60,10 @@ LLM_KEEP_ALIVE = os.environ.get('UAV_LLM_KEEP_ALIVE', '30m')
 LLM_COMMAND_INTERVAL = 800
 LLM_FIXED_APPLY_DELAY_SECONDS = 4.0
 LLM_FIXED_APPLY_DELAY_STEPS = int(math.ceil(LLM_FIXED_APPLY_DELAY_SECONDS / DT))
-LLM_RECENT_HIT_WINDOW = 800
-LLM_RECENT_MOVE_LIMIT = 3
 LLM_TIMEOUT_SECONDS = 180
 LLM_NUM_CTX = 4096
 LLM_WARMUP_NUM_PREDICT = 48
 LLM_DECISION_NUM_PREDICT = 256
-LLM_CANDIDATE_REASSIGNMENT_LIMIT = 5
 LLM_WARMUP_FILE = os.path.join(SCRIPT_DIR, 'llm_commander_warmup.md')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -414,38 +411,22 @@ def build_llm_warmup_message():
     return (
         warmup_text
         + '\n\nPreload this manual for this simulation chat. Return exactly this JSON only: '
-        + '{"reason":"warmup complete","command":{"reassignments":[]},"debug":{"why_no_move":"warmup only"}}'
+        + '{"reason":"warmup complete","command":{"reassignments":[]}}'
     )
 
 
 def build_llm_decision_prompt(state):
     return (
-        'Current coordinate-first independent simulation state. Use friendly_uavs '
-        'and enemy_targets coordinates to judge reassignment value. The optional '
-        'candidate_reassignments list contains legal program-ranked reassignment '
-        'candidates; prefer a high-score candidate when it is tactically useful. '
-        'Do not assume continuity with other runs. Return JSON only.\n'
+        'Current independent simulation state. Return JSON only.\n'
         + json.dumps(state, ensure_ascii=False, separators=(',', ':'))
-        + '\nHard ownership check: own maps each living striker id string to '
-        + 'its current scout group. For every reassignment, look up the '
-        + 'striker in own first. The from_scout value must equal that own '
-        + 'value, and the striker must also appear inside that donor group ks '
-        + 'list. If not, return no such reassignment.\n'
-        + 'Important: command.reassignments items may contain only striker, '
-        + 'from_scout, and to_scout. Do not copy candidate diagnostic fields '
-        + 'such as score, hp, hit, distance, from_target, or to_target into command.\n'
-        + 'Output one compact JSON object with keys in this exact order: '
-        + '{"reason":"short Chinese explanation first",'
-        + '"command":{"reassignments":[]},'
-        + '"debug":{"best_receiver":null,"best_donor":null,'
-        + '"candidate_striker":null,"why_no_move":"short reason if no move"}}. '
-        + 'Do not return bare {"reassignments":[]}. If command.reassignments is empty, '
-        + 'reason and debug.why_no_move must explain why no useful legal reassignment exists. '
-        + 'If candidate_reassignments is nonempty, seriously consider the first candidate; '
-        + 'choose it unless its score or distances still look tactically harmful. If you use '
-        + 'candidate_reassignments, copy its striker/from_scout/to_scout exactly. If you reject '
-        + 'all candidates, mention the rejected candidate score or distances in why_no_move.'
+        + '\nReturn one JSON object with reason and command. '
+        + 'A reassignment is legal only when striker exists in strikers, '
+        + 'from_scout equals that striker scout, and to_scout exists in scouts. '
+        + 'Each command.reassignments item may contain only striker, from_scout, and to_scout. '
+        + 'Do not return bare {"reassignments":[]}; always include a detailed reason.'
     )
+
+
 def call_llm_warmup(chat_history):
     warmup_message = build_llm_warmup_message()
     chat_history.add_user(warmup_message)
@@ -478,6 +459,8 @@ def call_llm_decision(chat_history, state):
         exc.prompt = prompt
         exc.chat_messages_sent = messages_sent
         raise
+
+
 def run_simulation(collect_trajectory=False, seed=None, csv_file=None):
     """运行 M3 团队架构仿真。
     Args:
@@ -632,176 +615,67 @@ def run_simulation(collect_trajectory=False, seed=None, csv_file=None):
                 return idx
         return None
 
-    def build_recent_moves():
-        moves = []
-        for event in llm_command_events:
-            if event.get('status') not in ('applied', 'pending'):
-                continue
-            if event.get('striker') is None:
-                continue
-            moves.append({
-                'step': int(event['call_step']),
-                'apply': int(event['apply_step']),
-                'k': int(event['striker']),
-                'from': int(event['from_scout']),
-                'to': int(event['to_scout']),
-                'status': event['status'],
-            })
-        return moves[-LLM_RECENT_MOVE_LIMIT:]
-
-    def count_recent_hits(scout_id, step):
-        recent_start = max(1, step - LLM_RECENT_HIT_WINDOW)
-        return sum(
-            1 for hit_step, hit_scout, _, _ in impact_group_events
-            if hit_scout == scout_id and recent_start <= hit_step < step
-        )
-
-    def build_candidate_reassignments(step):
-        active_groups = []
-        for gi, g in enumerate(groups):
-            scout_id = int(g['scout_id'])
-            target_id = int(g['target_id'])
-            if not drone_alive[scout_id] or not target_alive[target_id]:
-                continue
-            striker_ids = [int(sid) for sid in g['strike_ids'] if drone_alive[sid]]
-            active_groups.append({
-                'gi': gi,
-                's': scout_id,
-                't': target_id,
-                'hp': int(target_hp[target_id]),
-                'hit': int(count_recent_hits(scout_id, step)),
-                'ks': striker_ids,
-            })
-
-        candidates = []
-        for donor in active_groups:
-            if not donor['ks']:
-                continue
-            donor_target_pos = target_positions[donor['t']]
-            donor_urgency = donor['hp'] * 100 - donor['hit'] * 45 - len(donor['ks']) * 18
-            for receiver in active_groups:
-                if receiver['s'] == donor['s'] or receiver['t'] == donor['t']:
-                    continue
-                receiver_target_pos = target_positions[receiver['t']]
-                receiver_scout_pos = positions[receiver['s']]
-                receiver_urgency = receiver['hp'] * 100 - receiver['hit'] * 45 - len(receiver['ks']) * 18
-                urgency_gain = receiver_urgency - donor_urgency
-                for striker in donor['ks']:
-                    dist_from_target = float(np.linalg.norm(positions[striker] - donor_target_pos))
-                    dist_to_target = float(np.linalg.norm(positions[striker] - receiver_target_pos))
-                    dist_to_scout = float(np.linalg.norm(positions[striker] - receiver_scout_pos))
-                    distance_gain = dist_from_target - dist_to_target
-                    if dist_from_target < 250.0:
-                        continue
-                    if distance_gain < -300.0:
-                        continue
-                    score = urgency_gain + 0.12 * distance_gain - 0.015 * dist_to_scout
-                    candidates.append({
-                        'striker': int(striker),
-                        'from_scout': int(donor['s']),
-                        'to_scout': int(receiver['s']),
-                        'from_target': int(donor['t']),
-                        'to_target': int(receiver['t']),
-                        'from_hp': int(donor['hp']),
-                        'to_hp': int(receiver['hp']),
-                        'from_ks': int(len(donor['ks'])),
-                        'to_ks': int(len(receiver['ks'])),
-                        'from_hit': int(donor['hit']),
-                        'to_hit': int(receiver['hit']),
-                        'dist_from_target': int(round(dist_from_target)),
-                        'dist_to_target': int(round(dist_to_target)),
-                        'dist_to_scout': int(round(dist_to_scout)),
-                        'distance_gain': int(round(distance_gain)),
-                        'score': int(round(score)),
-                    })
-
-        candidates.sort(key=lambda item: item['score'], reverse=True)
-        return candidates[:LLM_CANDIDATE_REASSIGNMENT_LIMIT]
-
     def build_llm_state(step):
-        state_groups = []
-        ownership = {}
-        friendly_uavs = []
         enemy_targets = []
+        scouts = []
+        strikers = []
 
         for gi, g in enumerate(groups):
             scout_id = int(g['scout_id'])
             if drone_alive[scout_id] and not target_alive[int(g['target_id'])]:
                 reassign_scout_target(gi)
 
-        current_target_by_scout = {
-            int(g['scout_id']): int(g['target_id'])
-            for g in groups
-            if target_alive[int(g['target_id'])]
-        }
-
-        for drone_id in range(N_DRONES):
-            if not drone_alive[drone_id]:
-                continue
-            owner_scout = None
-            current_target = None
-            if DRONE_TYPE.get(drone_id) == 'scout':
-                owner_scout = int(drone_id)
-                current_target = current_target_by_scout.get(int(drone_id))
-            else:
-                group_index = striker_group_map.get(drone_id)
-                if group_index is None:
-                    for gi, g in enumerate(groups):
-                        if drone_id in g['strike_ids']:
-                            group_index = gi
-                            break
-                if group_index is not None:
-                    owner_scout = int(groups[group_index]['scout_id'])
-                    group_target = int(groups[group_index]['target_id'])
-                    current_target = group_target if target_alive[group_target] else None
-                    ownership[str(int(drone_id))] = owner_scout
-            friendly_uavs.append({
-                'id': int(drone_id),
-                'type': DRONE_TYPE.get(drone_id, 'unknown'),
-                'x': int(round(float(positions[drone_id, 0]))),
-                'y': int(round(float(positions[drone_id, 1]))),
-                'owner_scout': owner_scout,
-                'current_target': current_target,
-            })
-
         for target_id in range(N_TARGETS):
             if not target_alive[target_id]:
                 continue
             enemy_targets.append({
                 'id': int(target_id),
-                'x': int(round(float(target_positions[target_id, 0]))),
-                'y': int(round(float(target_positions[target_id, 1]))),
+                'p': [
+                    int(round(float(target_positions[target_id, 0]))),
+                    int(round(float(target_positions[target_id, 1]))),
+                ],
                 'hp': int(target_hp[target_id]),
             })
 
+        local_attack_authorized, _ = assign_attack_channels(
+            positions, drone_alive, target_positions, target_alive, groups)
+        authorized_target_by_striker = {
+            int(striker_id): int(target_id)
+            for target_id, striker_id in local_attack_authorized.items()
+        }
+
         for gi, g in enumerate(groups):
             scout_id = int(g['scout_id'])
-            if not drone_alive[scout_id]:
-                continue
             target_id = int(g['target_id'])
-            if not target_alive[target_id]:
-                continue
-            recent_hits = count_recent_hits(scout_id, step)
             striker_ids = []
             for sid in g['strike_ids']:
                 if not drone_alive[sid]:
                     continue
                 striker_ids.append(int(sid))
-            state_groups.append({
-                's': scout_id,
-                't': target_id,
-                'hp': int(target_hp[target_id]),
-                'ks': striker_ids,
-                'hit': int(recent_hits),
-            })
+                strikers.append({
+                    'id': int(sid),
+                    'p': [
+                        int(round(float(positions[sid, 0]))),
+                        int(round(float(positions[sid, 1]))),
+                    ],
+                    'scout': scout_id,
+                    'attack_target': authorized_target_by_striker.get(int(sid)),
+                })
+            if drone_alive[scout_id]:
+                scouts.append({
+                    'id': scout_id,
+                    'p': [
+                        int(round(float(positions[scout_id, 0]))),
+                        int(round(float(positions[scout_id, 1]))),
+                    ],
+                    'strikers': striker_ids,
+                    'target': target_id if target_alive[target_id] else None,
+                })
         return {
             'step': int(step),
-            'friendly_uavs': friendly_uavs,
             'enemy_targets': enemy_targets,
-            'own': ownership,
-            'groups': state_groups,
-            'candidate_reassignments': build_candidate_reassignments(step),
-            'recent_moves': build_recent_moves(),
+            'scouts': scouts,
+            'strikers': strikers,
         }
 
     def queue_llm_decision(step, chat_history):
