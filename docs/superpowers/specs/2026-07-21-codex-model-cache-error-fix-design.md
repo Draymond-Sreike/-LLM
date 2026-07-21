@@ -12,9 +12,9 @@ failed to renew cache TTL: missing field `supports_reasoning_summaries`
 ## 2. 已确认事实
 
 - 三个 Bridge profile 均固定调用 `C:\Users\64183\AppData\Roaming\npm\codex`：
-  - `codex-guide-test`
-  - `ecommerce-video`
-  - `uav-llm-sim-guide`
+  - `codex-guide-test`：使用 `/guide` Bridge。
+  - `ecommerce-video`：沿用当前全局 Bridge。
+  - `uav-llm-sim-guide`：使用 `/guide` Bridge。
 - 当前全局 Codex CLI 为 `0.144.2`。
 - npm 当前最新稳定版为 `0.144.6`；桌面应用另带 `0.145.0-alpha.18`。
 - `C:\Users\64183\.codex\models_cache.json` 由 0.144.2 新近获取，但其中 8 个模型均缺少 `supports_reasoning_summaries`。
@@ -35,7 +35,7 @@ failed to renew cache TTL: missing field `supports_reasoning_summaries`
 ## 4. 修复流程
 
 1. 记录三个 profile 的运行状态、进程号、全局 Codex 版本，以及模型缓存文件的哈希和元数据。
-2. 重新读取进程完整命令行，只对同时匹配 `/guide` Bridge 路径与上述三个 profile 的 Node 进程记录新 PID；逐个停止这些精确 PID，不沿用历史 PID，也不删除 profile、会话、附件、日志或凭据。
+2. 重新读取进程完整命令行，按每个 profile 当前既有的 Bridge 路径分别匹配 Node 进程并记录新 PID；逐个停止这些精确 PID，不沿用历史 PID、不切换 Bridge，也不删除 profile、会话、附件、日志或凭据。
 3. 不安装全局包，先临时运行 `@openai/codex@0.144.6` 的 `app-server` 初始化测试，并让它读取当前 Codex 配置和模型缓存。
 4. 检查完整标准错误输出：
    - 如果仍出现 `supports_reasoning_summaries` 缺失，立即停止方案，不升级全局 CLI，按原版本重新启动三个机器人。
