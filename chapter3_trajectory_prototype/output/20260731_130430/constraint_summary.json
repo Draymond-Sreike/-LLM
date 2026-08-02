@@ -1,0 +1,21 @@
+{
+  "dt_s": 0.1,
+  "uav": {
+    "sample_count": 411,
+    "duration_s": 41.00000000000031,
+    "max_horizontal_speed_mps": 16.013531436865765,
+    "max_climb_speed_mps": 3.8906470435229332,
+    "max_descent_speed_mps": 2.8072223238574043,
+    "max_world_accel_mps2": 2.269948135433147,
+    "max_abs_chi_rate_radps": 0.13962634015954636,
+    "all_constraints_ok": true
+  },
+  "usv": {
+    "sample_count": 481,
+    "duration_s": 48.00000000000041,
+    "max_speed_mps": 14.400000000000006,
+    "max_world_accel_mps2": 1.0663608299781757,
+    "max_abs_turn_rate_radps": 0.075,
+    "all_constraints_ok": true
+  }
+}
