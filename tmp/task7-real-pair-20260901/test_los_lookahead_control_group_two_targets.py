@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -143,58 +144,62 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
             snapshot = engine._build_planning_snapshot()
             self.assertEqual(set(snapshot.target_estimates), set(module.TARGET_IDS))
 
-    def test_runtime_reinitialization_preserves_parent_state_contract(self) -> None:
+    def test_runtime_initialization_uses_parent_world_and_stream_reset(self) -> None:
         module = _target_module()
         with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
             engine = module.SingleGroupTwoTargetEngine(
                 module.build_group_config(duration_s=0.1), Path(temp_dir)
             )
             engine._initialize_runtime()
-            engine.routes["stale"] = object()
-            engine._pending_tails["stale"] = object()
-            engine._plan_decisions["stale"] = object()
-            engine._plan_requests = ("stale",)
-            engine._plan_results["stale"] = object()
-            engine._current_guidances["stale"] = object()
-            engine._current_route_modes["stale"] = "astar"
-            engine._last_plan_attempt_s["stale"] = 1.0
-            engine._route_progress_refreshed.add("stale")
-            engine._route_arrivals["stale"] = np.zeros(3)
-            engine._planning_snapshot = object()
-            engine._snapshot_counter = 9
-            engine._assignment_changed_pending = False
-            engine._step_events = ("stale",)
-            engine._step_invalid_events = ("stale",)
-            engine._pending_termination = object()
-            engine._fatal_error = "stale"
-            engine._initial_recorded = True
-            engine._active_batch_diagnostic = {"stale": True}
-
-            engine._initialize_runtime()
-
             self.assertEqual(set(engine.world_state.states), module.RUNTIME_IDS)
             self.assertEqual(set(engine.measurement_streams), set(module.TARGET_IDS))
             self.assertEqual(set(engine.estimator_adapters), set(module.TARGET_IDS))
             self.assertEqual(engine.simulation_time_s, 0.0)
             self.assertEqual(engine.routes, {})
             self.assertEqual(engine._pending_tails, {})
-            self.assertEqual(engine._plan_decisions, {})
-            self.assertEqual(engine._plan_requests, ())
-            self.assertEqual(engine._plan_results, {})
-            self.assertEqual(engine._current_guidances, {})
             self.assertEqual(engine._current_route_modes, {})
             self.assertEqual(engine._last_plan_attempt_s, {})
             self.assertEqual(engine._route_progress_refreshed, set())
             self.assertEqual(engine._route_arrivals, {})
-            self.assertIsNone(engine.planning_snapshot)
-            self.assertEqual(engine._snapshot_counter, 0)
             self.assertTrue(engine._assignment_changed_pending)
-            self.assertEqual(engine._step_events, ())
-            self.assertEqual(engine._step_invalid_events, ())
-            self.assertIsNone(engine._pending_termination)
-            self.assertIsNone(engine._fatal_error)
-            self.assertFalse(engine._initial_recorded)
-            self.assertIsNone(engine._active_batch_diagnostic)
+
+    def test_runtime_initialization_keeps_dynamic_parent_private_contract(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            parent_contract: dict[str, object] = {}
+            parent_template = module.SimulationEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir) / "parent"
+            )
+            parent_field_names = set(parent_template.__dict__)
+            original_initialize = module.SimulationEngine._initialize_runtime
+
+            def instrumented_parent_initialize(parent_engine: object) -> None:
+                original_initialize(parent_engine)
+                instance_dict = getattr(parent_engine, "__dict__")
+                for name in tuple(instance_dict):
+                    if name not in parent_field_names or not name.startswith("_"):
+                        continue
+                    marker = object()
+                    setattr(parent_engine, name, marker)
+                    parent_contract[name] = marker
+                dynamic_name = f"_parent_runtime_contract_probe_{len(parent_contract)}"
+                marker = object()
+                setattr(parent_engine, dynamic_name, marker)
+                parent_contract[dynamic_name] = marker
+
+            with patch.object(
+                module.SimulationEngine,
+                "_initialize_runtime",
+                instrumented_parent_initialize,
+            ):
+                engine = module.SingleGroupTwoTargetEngine(
+                    module.build_group_config(duration_s=0.1), Path(temp_dir)
+                )
+                engine._initialize_runtime()
+
+            self.assertTrue(parent_contract)
+            for name, marker in parent_contract.items():
+                self.assertIs(getattr(engine, name), marker, name)
 
     def test_t1_exit_reassigns_whole_group_and_clears_stale_control_state(self) -> None:
         module = _target_module()
@@ -238,6 +243,12 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
             self.assertEqual(engine._plan_requests, ())
             self.assertEqual(engine._plan_results, {})
             self.assertEqual(len(engine.reassignment_events), 1)
+            self.assertTrue(
+                {
+                    "_plan_requests",
+                    "_plan_results",
+                }.issubset(set(engine.metadata_clear_events[0]["cleared"]))
+            )
             self.assertEqual(
                 engine.reassignment_events[0],
                 {
@@ -447,6 +458,44 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
             self.assertEqual(corner_by_target.get("EUAV-T1", {}).get("corner_sides"), (-1, -1))
             self.assertEqual(corner_by_target.get("EUAV-T2", {}).get("corner_sides"), (1, 1))
             self.assertTrue(corner_by_target and all(record["active"] for record in corner_by_target.values()))
+
+    def test_predictive_escape_inner_command_is_recorded_for_each_target(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            states = dict(engine.world_state.states)
+            positions = {
+                "EUAV-T1": np.array([1000.0, 1000.0, 100.0]),
+                "EUAV-T2": np.array([2000.0, 2000.0, 100.0]),
+                "FUAV-G2-ST1": np.array([1020.0, 1000.0, 100.0]),
+                "FUAV-G2-ST2": np.array([2020.0, 2000.0, 100.0]),
+                "FUAV-G2-ST3": np.array([1500.0, 1500.0, 100.0]),
+                "FUAV-G2-SC": np.array([1500.0, 1500.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            engine._guidance_dynamics()
+
+            records = getattr(engine, "predictive_enemy_escape_call_records", ())
+            self.assertEqual(
+                {record["target_id"] for record in records},
+                set(module.TARGET_IDS),
+            )
+            self.assertTrue(all(record["called"] for record in records))
+            self.assertTrue(
+                all(
+                    record["returned_non_none"] and record["selected"]
+                    for record in records
+                )
+            )
 
     def test_t2_planning_records_corrected_estimate_not_target_truth(self) -> None:
         module = _target_module()
@@ -669,6 +718,9 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                 "predictive_enemy_escape_call_count_by_target",
                 "predictive_enemy_escape_flag_read_count_by_target",
                 "corner_escape_call_count_by_target",
+                "predictive_enemy_escape_inner_call_count_by_target",
+                "predictive_enemy_escape_returned_non_none_by_target",
+                "predictive_enemy_escape_selected_count_by_target",
             ):
                 self.assertEqual(
                     set(metrics[key]),
@@ -760,6 +812,104 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
             explicit_audit = _json_script(explicit_html, "two-target-audit-data")
             self.assertEqual(explicit_audit["assignment_history"], explicit_history)
             self.assertEqual(explicit_audit["reassignment_events"], explicit_reassignment)
+
+    def test_standalone_q_replay_current_target_tracks_public_payload_timeline(self) -> None:
+        module = _target_module()
+        overlay = _overlay_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            temp_root = Path(temp_dir)
+            summary = module.run_experiment(duration_s=0.1, output_parent=temp_root)
+            output_dir = Path(summary["output_dir"])
+            source = output_dir / "chapter4_replay.html"
+            source_copy = temp_root / "source_with_public_timeline.html"
+            source_html = source.read_text(encoding="utf-8")
+            payload = _json_script(source_html, "task7-replay-data")
+            self.assertIsInstance(payload, dict)
+            frames = payload["frames"]
+            if len(frames) < 2:
+                frames.append(json.loads(json.dumps(frames[0])))
+            for index, frame in enumerate(frames):
+                frame["assignments"] = {
+                    **dict(frame.get("assignments", {})),
+                    "group_targets": {
+                        module.GROUP_ID: "EUAV-T1" if index == 0 else "EUAV-T2"
+                    },
+                }
+            payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            source_html, replacement_count = re.subn(
+                r'(<script id="task7-replay-data"[^>]*>).*?(</script>)',
+                lambda match: match.group(1) + payload_json + match.group(2),
+                source_html,
+                count=1,
+                flags=re.DOTALL,
+            )
+            self.assertEqual(replacement_count, 1)
+            source_copy.write_text(source_html, encoding="utf-8")
+
+            q_path = temp_root / "public_timeline_q.html"
+            overlay.build_q_replay(
+                source_copy,
+                q_path,
+                json.loads(
+                    (output_dir / "two_target_controls.json").read_text(
+                        encoding="utf-8"
+                    )
+                ),
+                assignment_history=(),
+                reassignment_events=(),
+            )
+            output_html = q_path.read_text(encoding="utf-8")
+            runtime_match = re.search(
+                r'<script id="two-target-audit-runtime">(.*?)</script>',
+                output_html,
+                flags=re.DOTALL,
+            )
+            self.assertIsNotNone(runtime_match)
+            runtime_path = temp_root / "two_target_audit_runtime.js"
+            runtime_path.write_text(runtime_match.group(1), encoding="utf-8")
+            node_script = r'''
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+
+const html = fs.readFileSync(process.argv[1], "utf8");
+const payloadMatch = html.match(/<script id="task7-replay-data"[^>]*>([\s\S]*?)<\/script>/);
+assert.ok(payloadMatch, "public replay payload is present");
+const payload = JSON.parse(payloadMatch[1]);
+const runtime = fs.readFileSync(process.argv[2], "utf8");
+const listeners = {};
+const elements = {
+  "task7-replay-data": {textContent: payloadMatch[1]},
+  "two-target-audit-data": {textContent: ""},
+  "two-target-current-target": {textContent: ""},
+  "two-target-reassignment-time": {textContent: ""},
+  "timeline": {
+    value: "0",
+    addEventListener(name, handler) { listeners[name] = handler; },
+  },
+};
+elements["two-target-audit-data"].textContent = JSON.stringify({reassignment_events: []});
+const document = {getElementById(identifier) { return elements[identifier] || null; }};
+const context = {document, window: {setInterval() {}}, console};
+vm.runInNewContext(runtime, context);
+const initial = elements["two-target-current-target"].textContent;
+assert.match(initial, /EUAV-T1/, "timeline index 0 reads T1 from public payload");
+elements.timeline.value = "1";
+assert.equal(typeof listeners.input, "function", "timeline input listener is installed");
+listeners.input();
+const afterDrag = elements["two-target-current-target"].textContent;
+assert.match(afterDrag, /EUAV-T2/, "timeline index 1 reads T2 from public payload");
+console.log(JSON.stringify({initial, afterDrag, frameCount: payload.frames.length}));
+'''
+            qa = subprocess.run(
+                ["node", "-e", node_script, str(q_path), str(runtime_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(qa.returncode, 0, qa.stdout + qa.stderr)
 
     def test_runner_validates_written_manifest(self) -> None:
         module = _target_module()

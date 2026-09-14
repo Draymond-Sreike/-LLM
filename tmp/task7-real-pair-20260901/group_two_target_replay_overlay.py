@@ -182,10 +182,21 @@ def add_current_target_evidence(
   <script id="two-target-audit-runtime">
     (() => {{
       const audit = JSON.parse(document.getElementById("two-target-audit-data").textContent);
+      const replayData = JSON.parse(document.getElementById("task7-replay-data").textContent);
       const currentTarget = document.getElementById("two-target-current-target");
       const reassignmentTime = document.getElementById("two-target-reassignment-time");
+      const timeline = document.getElementById("timeline");
+      function publicCurrentFrame() {{
+        const frames = Array.isArray(replayData.frames) ? replayData.frames : [];
+        if (!frames.length) return null;
+        const rawIndex = Number(timeline && timeline.value);
+        const index = Number.isFinite(rawIndex)
+          ? Math.max(0, Math.min(frames.length - 1, Math.floor(rawIndex)))
+          : 0;
+        return frames[index] || frames[0];
+      }}
       function updateTwoTargetEvidence() {{
-        const frame = typeof currentFrame === "function" ? currentFrame() : null;
+        const frame = publicCurrentFrame();
         const assignments = frame && frame.assignments ? frame.assignments : {{}};
         const target = assignments.group_targets && assignments.group_targets["FUAV-G2"];
         currentTarget.textContent = `当前目标：${{target || "—"}}`;
@@ -196,7 +207,6 @@ def add_current_target_evidence(
           : "真实重分配时间：未发生";
       }}
       updateTwoTargetEvidence();
-      const timeline = document.getElementById("timeline");
       if (timeline) timeline.addEventListener("input", updateTwoTargetEvidence);
       window.setInterval(updateTwoTargetEvidence, 200);
     }})();

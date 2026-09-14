@@ -209,6 +209,10 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         self.planning_input_records: list[dict[str, Any]] = []
         self.enemy_escape_call_counts = {target_id: 0 for target_id in TARGET_IDS}
         self.enemy_escape_call_records: list[dict[str, Any]] = []
+        self.predictive_enemy_escape_call_counts = {
+            target_id: 0 for target_id in TARGET_IDS
+        }
+        self.predictive_enemy_escape_call_records: list[dict[str, Any]] = []
         self.enemy_corner_escape_controllers = {
             target_id: EnemyCornerEscapeController()
             for target_id in TARGET_IDS
@@ -227,6 +231,8 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         self.enemy_escape_call_records.clear()
         for target_id in TARGET_IDS:
             self.enemy_escape_call_counts[target_id] = 0
+            self.predictive_enemy_escape_call_counts[target_id] = 0
+        self.predictive_enemy_escape_call_records.clear()
         self.enemy_corner_escape_call_records.clear()
         for target_id in TARGET_IDS:
             self.enemy_corner_escape_call_counts[target_id] = 0
@@ -270,34 +276,6 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             self.profiles[unit_id] = profile
             self.controllers[unit_id] = controller
 
-        self.simulation_time_s = 0.0
-        self.measurements = {}
-        self.estimates = {}
-        self.routes = {}
-        self.trace_steps = []
-        self.route_records = []
-        self.event_records = []
-        self.diagnostic_records = []
-        self.phase_log = []
-        self._planning_snapshot = None
-        self._snapshot_counter = 0
-        self._assignment_changed_pending = True
-        self._plan_decisions = {}
-        self._plan_requests = ()
-        self._plan_results = {}
-        self._current_guidances = {}
-        self._current_route_modes = {}
-        self._pending_tails = {}
-        self._last_plan_attempt_s = {}
-        self._route_progress_refreshed = set()
-        self._route_arrivals = {}
-        self._step_events = ()
-        self._step_invalid_events = ()
-        self._pending_termination = None
-        self._fatal_error = None
-        self._initial_recorded = False
-        self._active_batch_diagnostic = None
-
         self.control_records = []
         self.route_progress_events = []
         self.enemy_threat_history = []
@@ -317,6 +295,39 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
 
     def _guidance_dynamics(self) -> dict[str, state_dynamics.GuidanceCommand]:
         original_enemy_escape = planning.enemy_escape_intent
+        original_predictive_escape = planning._predictive_enemy_escape_command
+
+        def audited_predictive_escape(
+            enemy_state: state_dynamics.TruthState,
+            threat_states: tuple[object, ...],
+            config: object,
+            preferred_direction: np.ndarray,
+            legacy_direction: np.ndarray,
+            speed_fraction: float,
+        ) -> state_dynamics.GuidanceCommand | None:
+            target_id = str(getattr(enemy_state, "unit_id", ""))
+            command = original_predictive_escape(
+                enemy_state,
+                threat_states,
+                config,
+                preferred_direction,
+                legacy_direction,
+                speed_fraction,
+            )
+            self.predictive_enemy_escape_call_counts[target_id] = (
+                self.predictive_enemy_escape_call_counts.get(target_id, 0) + 1
+            )
+            self.predictive_enemy_escape_call_records.append({
+                "time_s": float(self.simulation_time_s),
+                "target_id": target_id,
+                "threat_ids": sorted(
+                    str(getattr(threat, "unit_id", "")) for threat in threat_states
+                ),
+                "called": True,
+                "returned_non_none": command is not None,
+                "selected": command is not None,
+            })
+            return command
 
         def audited_enemy_escape(
             target_state: object,
@@ -356,9 +367,11 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             return command
 
         planning.enemy_escape_intent = audited_enemy_escape
+        planning._predictive_enemy_escape_command = audited_predictive_escape
         try:
             return super()._guidance_dynamics()
         finally:
+            planning._predictive_enemy_escape_command = original_predictive_escape
             planning.enemy_escape_intent = original_enemy_escape
 
     def _measure_targets(self) -> dict[str, Any]:
@@ -443,6 +456,8 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
                 "pending_tails",
                 "q_geometry",
                 "planning_decisions",
+                "_plan_requests",
+                "_plan_results",
                 "current_guidances",
             ],
         })
@@ -722,6 +737,31 @@ def _group_metrics(engine: SingleGroupTwoTargetEngine) -> dict[str, Any]:
         )
         for target_id in TARGET_IDS
     }
+    predictive_inner_records = list(engine.predictive_enemy_escape_call_records)
+    predictive_inner_call_counts = {
+        target_id: sum(
+            bool(record.get("called"))
+            for record in predictive_inner_records
+            if record.get("target_id") == target_id
+        )
+        for target_id in TARGET_IDS
+    }
+    predictive_returned_non_none_counts = {
+        target_id: sum(
+            bool(record.get("returned_non_none"))
+            for record in predictive_inner_records
+            if record.get("target_id") == target_id
+        )
+        for target_id in TARGET_IDS
+    }
+    predictive_selected_counts = {
+        target_id: sum(
+            bool(record.get("selected"))
+            for record in predictive_inner_records
+            if record.get("target_id") == target_id
+        )
+        for target_id in TARGET_IDS
+    }
     planning_records = list(engine.planning_input_records)
     planning_verification = [
         bool(record.get("planning_snapshot_used"))
@@ -759,6 +799,9 @@ def _group_metrics(engine: SingleGroupTwoTargetEngine) -> dict[str, Any]:
             engine.enemy_escape_call_counts
         ),
         "predictive_enemy_escape_flag_read_count_by_target": predictive_flag_read_counts,
+        "predictive_enemy_escape_inner_call_count_by_target": predictive_inner_call_counts,
+        "predictive_enemy_escape_returned_non_none_by_target": predictive_returned_non_none_counts,
+        "predictive_enemy_escape_selected_count_by_target": predictive_selected_counts,
         "corner_escape_call_count_by_target": dict(
             engine.enemy_corner_escape_call_counts
         ),
