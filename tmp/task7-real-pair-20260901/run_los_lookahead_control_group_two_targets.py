@@ -115,6 +115,75 @@ def _unit(vector: Sequence[float] | np.ndarray, fallback: Sequence[float] | np.n
     return np.array([1.0, 0.0, 0.0], dtype=float)
 
 
+class _PredictiveEscapeAuditConfig:
+    """记录正式逃逸函数是否读取了预测开关，同时透传全部配置。"""
+
+    def __init__(self, base: object, evidence: dict[str, Any]) -> None:
+        self._base = base
+        self._evidence = evidence
+
+    def __getattr__(self, name: str) -> object:
+        value = getattr(self._base, name)
+        if name == "enemy_predictive_escape_enabled":
+            self._evidence.setdefault("predictive_flag_values", []).append(value)
+            self._evidence["predictive_flag_reads"] = int(
+                self._evidence.get("predictive_flag_reads", 0)
+            ) + 1
+        return value
+
+
+class _PerTargetCornerEscapeDispatcher:
+    """把父类的角点逃逸调用路由到每个目标自己的有状态控制器。"""
+
+    def __init__(
+        self,
+        controllers: dict[str, EnemyCornerEscapeController],
+        call_counts: dict[str, int],
+        call_records: list[dict[str, Any]],
+    ) -> None:
+        self.controllers = controllers
+        self.call_counts = call_counts
+        self.call_records = call_records
+
+    def reset(self) -> None:
+        for controller in self.controllers.values():
+            controller.reset()
+
+    def update(
+        self,
+        enemy_state: object,
+        threat_state: object,
+        fallback_command: state_dynamics.GuidanceCommand,
+        config: object,
+        *,
+        time_s: float,
+    ) -> Any:
+        target_id = str(getattr(enemy_state, "unit_id", ""))
+        controller = self.controllers.get(target_id)
+        if controller is None:
+            raise RuntimeError(f"双目标角点控制器缺少目标: {target_id!r}")
+        update = controller.update(
+            enemy_state,
+            threat_state,
+            fallback_command,
+            config,
+            time_s=time_s,
+        )
+        self.call_counts[target_id] = self.call_counts.get(target_id, 0) + 1
+        self.call_records.append({
+            "time_s": float(time_s),
+            "target_id": target_id,
+            "threat_id": str(getattr(threat_state, "unit_id", "")),
+            "active": bool(update.active),
+            "phase": str(update.phase),
+            "event": update.event,
+            "primary_axis": update.primary_axis,
+            "corner_sides": update.corner_sides,
+            "target_m": None if update.target_m is None else list(update.target_m),
+        })
+        return update
+
+
 class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
     """复用组级 Q 前视控制、但把目标身份提升为逐记录动态字段。"""
 
@@ -138,6 +207,29 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         self.reassignment_events: list[dict[str, Any]] = []
         self.metadata_clear_events: list[dict[str, Any]] = []
         self.planning_input_records: list[dict[str, Any]] = []
+        self.enemy_escape_call_counts = {target_id: 0 for target_id in TARGET_IDS}
+        self.enemy_escape_call_records: list[dict[str, Any]] = []
+        self.enemy_corner_escape_controllers = {
+            target_id: EnemyCornerEscapeController()
+            for target_id in TARGET_IDS
+        }
+        self.enemy_corner_escape_call_counts = {
+            target_id: 0 for target_id in TARGET_IDS
+        }
+        self.enemy_corner_escape_call_records: list[dict[str, Any]] = []
+        self.enemy_corner_escape_controller = _PerTargetCornerEscapeDispatcher(
+            self.enemy_corner_escape_controllers,
+            self.enemy_corner_escape_call_counts,
+            self.enemy_corner_escape_call_records,
+        )
+
+    def _reset_escape_audit(self) -> None:
+        self.enemy_escape_call_records.clear()
+        for target_id in TARGET_IDS:
+            self.enemy_escape_call_counts[target_id] = 0
+        self.enemy_corner_escape_call_records.clear()
+        for target_id in TARGET_IDS:
+            self.enemy_corner_escape_call_counts[target_id] = 0
 
     def _initialize_runtime(self) -> None:
         # 先让正式引擎创建完整的估计器／动力学对象，再在运行时做严格白名单隔离。
@@ -211,6 +303,7 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         self.enemy_threat_history = []
         self.enemy_corner_escape_events = []
         self.enemy_corner_escape_controller.reset()
+        self._reset_escape_audit()
         self._q_geometry_by_owner = {}
         self.run_started_wall_s = None
         self.run_finished_wall_s = None
@@ -221,6 +314,52 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         self.reassignment_events = []
         self.metadata_clear_events = []
         self.planning_input_records = []
+
+    def _guidance_dynamics(self) -> dict[str, state_dynamics.GuidanceCommand]:
+        original_enemy_escape = planning.enemy_escape_intent
+
+        def audited_enemy_escape(
+            target_state: object,
+            threats: Sequence[object],
+            config: object,
+            near_distance_m: float,
+            far_distance_m: float,
+        ) -> state_dynamics.GuidanceCommand:
+            target_id = str(getattr(target_state, "unit_id", ""))
+            evidence: dict[str, Any] = {
+                "time_s": float(self.simulation_time_s),
+                "target_id": target_id,
+                "threat_ids": sorted(
+                    str(getattr(threat, "unit_id", "")) for threat in threats
+                ),
+                "predictive_config_type": type(config).__name__,
+                "predictive_flag_reads": 0,
+                "predictive_flag_values": [],
+            }
+            command = original_enemy_escape(
+                target_state,
+                threats,
+                _PredictiveEscapeAuditConfig(config, evidence),
+                near_distance_m,
+                far_distance_m,
+            )
+            evidence["command_direction_w"] = [
+                float(value) for value in command.desired_world_direction
+            ]
+            evidence["command_speed_fraction"] = float(
+                command.desired_speed_fraction
+            )
+            self.enemy_escape_call_counts[target_id] = (
+                self.enemy_escape_call_counts.get(target_id, 0) + 1
+            )
+            self.enemy_escape_call_records.append(evidence)
+            return command
+
+        planning.enemy_escape_intent = audited_enemy_escape
+        try:
+            return super()._guidance_dynamics()
+        finally:
+            planning.enemy_escape_intent = original_enemy_escape
 
     def _measure_targets(self) -> dict[str, Any]:
         measured = SimulationEngine._measure_targets(self)
@@ -234,21 +373,49 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             self.target_estimate_counts[target_id] += 1
         return estimates
 
+    def _planning_input_evidence(
+        self,
+        decision: object,
+        snapshot: object | None,
+    ) -> dict[str, Any]:
+        target_id = str(getattr(decision, "target_id", ""))
+        target_estimate = getattr(decision, "target_estimate", None)
+        snapshot_estimates = getattr(snapshot, "target_estimates", {})
+        snapshot_estimate = (
+            snapshot_estimates.get(target_id)
+            if hasattr(snapshot_estimates, "get")
+            else None
+        )
+        snapshot_used = snapshot is not None and snapshot is self._planning_snapshot
+        estimate_identity_matches_snapshot = (
+            target_estimate is not None
+            and snapshot_estimate is target_estimate
+        )
+        verified = snapshot_used and estimate_identity_matches_snapshot
+        return {
+            "planning_input_source": (
+                "planning_snapshot.corrected_estimate" if verified else "unverified"
+            ),
+            "planning_snapshot_used": bool(snapshot_used),
+            "estimate_identity_matches_snapshot": bool(
+                estimate_identity_matches_snapshot
+            ),
+        }
+
     def _plan_batch(self, requests: tuple[Any, ...]) -> None:
         super()._plan_batch(requests)
         snapshot = self._planning_snapshot
         snapshot_id = f"snapshot-{max(self._snapshot_counter - 1, 0):06d}"
         for request in requests:
             estimate = request.decision.target_estimate
+            evidence = self._planning_input_evidence(request.decision, request.snapshot)
             self.planning_input_records.append({
                 "time_s": float(self.simulation_time_s),
                 "snapshot_id": snapshot_id,
                 "owner_id": request.decision.owner_id,
                 "target_id": request.decision.target_id,
-                "source": "corrected_estimate",
-                "planning_snapshot_used": snapshot is request.snapshot,
+                **evidence,
                 "target_estimate_position_m": [float(value) for value in estimate.position_m],
-                "target_truth_read_by_planner": False,
             })
 
     def _clear_transition_metadata(self, group_id: str, old_target_id: str, new_target_id: str) -> None:
@@ -259,6 +426,8 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         self._pending_tails.clear()
         self._q_geometry_by_owner.clear()
         self._plan_decisions.clear()
+        self._plan_requests = ()
+        self._plan_results.clear()
         self._current_route_modes.clear()
         self._current_guidances.clear()
         self._route_progress_refreshed.clear()
@@ -338,8 +507,13 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             if decision is not None
             else self.assignment_state.group_targets.get(state.group_id, "")
         )
+        planning_evidence = self._planning_input_evidence(
+            decision,
+            self._planning_snapshot,
+        )
         return {
             "target_id": target_id,
+            **planning_evidence,
             "role_mode": self._role_mode(unit_id),
             "primary_striker": self.assignment_state.primary_strikers.get(target_id) == unit_id,
             "planning_mode": None if decision is None else decision.mode,
@@ -413,7 +587,11 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
                 "dt_s": float(self.config.dt_s),
                 "medium": state_dynamics.medium_of(truth),
                 "propagation_api": "cascade_controller_step_cross_medium",
-                "planning_input_source": "corrected_estimate",
+                "planning_input_source": meta["planning_input_source"],
+                "planning_snapshot_used": meta["planning_snapshot_used"],
+                "estimate_identity_matches_snapshot": meta[
+                    "estimate_identity_matches_snapshot"
+                ],
                 "reference": meta,
                 "reference_position_m": meta["reference_position_m"],
                 "reference_direction_w": meta["reference_direction_w"],
@@ -536,6 +714,21 @@ def _group_metrics(engine: SingleGroupTwoTargetEngine) -> dict[str, Any]:
         target_id: [event for event in collisions if event["enemy_id"] == target_id]
         for target_id in TARGET_IDS
     }
+    predictive_flag_read_counts = {
+        target_id: sum(
+            int(record.get("predictive_flag_reads", 0))
+            for record in engine.enemy_escape_call_records
+            if record.get("target_id") == target_id
+        )
+        for target_id in TARGET_IDS
+    }
+    planning_records = list(engine.planning_input_records)
+    planning_verification = [
+        bool(record.get("planning_snapshot_used"))
+        and bool(record.get("estimate_identity_matches_snapshot"))
+        and record.get("planning_input_source") == "planning_snapshot.corrected_estimate"
+        for record in planning_records
+    ]
     return {
         "trace_frame_count": len(engine.trace_steps),
         "control_record_count": len(engine.control_records),
@@ -553,13 +746,21 @@ def _group_metrics(engine: SingleGroupTwoTargetEngine) -> dict[str, Any]:
         "estimator_stream_ids": list(TARGET_IDS),
         "measurement_count_by_target": dict(engine.target_measurement_counts),
         "estimate_count_by_target": dict(engine.target_estimate_counts),
-        "planning_input_count": len(engine.planning_input_records),
+        "planning_input_count": len(planning_records),
         "planning_input_sources": sorted({
-            str(record["source"]) for record in engine.planning_input_records
+            str(record["planning_input_source"]) for record in planning_records
         }),
-        "planning_truth_reads": any(
-            bool(record.get("target_truth_read_by_planner"))
-            for record in engine.planning_input_records
+        "planning_inputs_all_verified": bool(planning_verification)
+        and all(planning_verification),
+        "planning_unverified_input_count": sum(
+            1 for verified in planning_verification if not verified
+        ),
+        "predictive_enemy_escape_call_count_by_target": dict(
+            engine.enemy_escape_call_counts
+        ),
+        "predictive_enemy_escape_flag_read_count_by_target": predictive_flag_read_counts,
+        "corner_escape_call_count_by_target": dict(
+            engine.enemy_corner_escape_call_counts
         ),
         "enemy_threat_excludes_scout": all(
             SCOUT_ID not in item["threat_ids"] for item in engine.enemy_threat_history
@@ -630,11 +831,7 @@ def run_experiment(
     )
     charted_replay = Path(chart_result["output_path"])
     group_two_target_replay_overlay.filter_motion_chart_to_selected_unit(charted_replay)
-    group_two_target_replay_overlay.add_current_target_evidence(
-        charted_replay,
-        assignment_history=engine.assignment_history,
-        reassignment_events=engine.reassignment_events,
-    )
+    group_two_target_replay_overlay.enhance_group_display(charted_replay)
 
     result_payload = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
     metrics = _group_metrics(engine)
@@ -655,9 +852,6 @@ def run_experiment(
                 target_id: list(position)
                 for target_id, position in INITIAL_TARGET_POSITIONS.items()
             },
-            "both_use_current_enemy_escape": True,
-            "both_use_corner_escape": True,
-            "planning_source": "corrected_estimate_and_planning_snapshot_only",
         },
         "control_contract": {
             "planning": "3d_astar",
@@ -701,19 +895,17 @@ def run_experiment(
     )
     manifest_path = output_dir / "single_group_vs_two_targets_manifest.json"
     files = (base_replay, q_replay, charted_replay, controls_path, report_path)
+    manifest = {
+        "status": "invalid" if completed.result.termination == "invalid" else "complete",
+        "files": [path.name for path in files],
+        "sha256": {path.name: _sha256(path) for path in files},
+    }
     manifest_path.write_text(
-        json.dumps(
-            {
-                "status": "invalid" if completed.result.termination == "invalid" else "complete",
-                "files": [path.name for path in files],
-                "sha256": {path.name: _sha256(path) for path in files},
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+        json.dumps(manifest, ensure_ascii=False, indent=2)
         + "\n",
         encoding="utf-8",
     )
+    group_two_target_replay_overlay.validate_manifest(manifest, output_dir)
     summary = {
         "exit_code": 1 if completed.result.termination == "invalid" else 0,
         "termination": completed.result.termination,

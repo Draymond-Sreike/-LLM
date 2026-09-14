@@ -21,7 +21,10 @@ _PAYLOAD_RE = re.compile(
     r'(<script\b[^>]*\bid=["\']task7-replay-data["\'][^>]*>)(.*?)(</script>)',
     re.IGNORECASE | re.DOTALL,
 )
-_ID_RE = re.compile(r'\bid\s*=\s*(["\'])(.*?)\1', re.IGNORECASE | re.DOTALL)
+_ID_RE = re.compile(
+    r'''\bid\s*=\s*(?:(['"])(.*?)\1|([^\s"'=<>`]+))''',
+    re.IGNORECASE | re.DOTALL,
+)
 _VALID_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 
@@ -42,7 +45,10 @@ def _replace_once(text: str, old: str, new: str, label: str) -> str:
 def validate_dom_ids(html: str) -> dict[str, Any]:
     """校验输出 HTML 中的 id 既合法又唯一。"""
 
-    ids = [match.group(2) for match in _ID_RE.finditer(str(html))]
+    ids = [
+        match.group(2) if match.group(1) is not None else match.group(3)
+        for match in _ID_RE.finditer(str(html))
+    ]
     counts = Counter(ids)
     duplicates = sorted(identifier for identifier, count in counts.items() if count > 1)
     invalid = sorted(identifier for identifier in ids if not _VALID_ID_RE.fullmatch(identifier))
@@ -93,7 +99,6 @@ def build_q_replay(
 ) -> Path:
     """从源回放生成双目标 Q 副本；源文件及其 payload 保持字节不变。"""
 
-    del assignment_history, reassignment_events
     source = Path(source_path).resolve()
     output = Path(output_path).resolve()
     if source == output:
@@ -105,8 +110,25 @@ def build_q_replay(
         raise RuntimeError("双目标回放覆盖层改写了源文件")
     if _payload_markup(source.read_text(encoding="utf-8")) != source_payload:
         raise RuntimeError("双目标回放覆盖层改写了源 replay payload")
+    add_current_target_evidence(
+        output,
+        assignment_history=assignment_history,
+        reassignment_events=reassignment_events,
+    )
     validate_dom_ids(output.read_text(encoding="utf-8"))
     return output
+
+
+def enhance_group_display(html_path: Path) -> Path:
+    """沿用正式组投影增强，并确认双目标 payload 保持不变。"""
+
+    path = Path(html_path)
+    payload_before = _payload_markup(path.read_text(encoding="utf-8"))
+    result = group_replay_overlay.enhance_group_display(path)
+    if _payload_markup(path.read_text(encoding="utf-8")) != payload_before:
+        raise RuntimeError("组投影显示增强不得改写 replay payload")
+    validate_dom_ids(path.read_text(encoding="utf-8"))
+    return Path(result)
 
 
 def filter_motion_chart_to_selected_unit(html_path: Path) -> Path:
@@ -194,6 +216,7 @@ def add_current_target_evidence(
 __all__ = [
     "add_current_target_evidence",
     "build_q_replay",
+    "enhance_group_display",
     "filter_motion_chart_to_selected_unit",
     "validate_dom_ids",
     "validate_manifest",
