@@ -8,6 +8,7 @@ import re
 from typing import Any, Sequence
 
 from inject_los_lookahead_demo import inject_los_lookahead_demo
+from replay_ui_layout import apply_layout
 
 
 FRIENDLY_IDS = (
@@ -34,6 +35,7 @@ def _records_payload(records: Sequence[dict[str, Any]]) -> str:
             "valid_until_s": float(record["time_s"]) + float(record["dt_s"]),
             "unit_id": str(record["unit_id"]),
             "role_mode": reference.get("role_mode"),
+            "planning_mode": reference.get("planning_mode"),
             "primary_striker": bool(reference.get("primary_striker", False)),
             "active_waypoint_m": reference.get("active_waypoint_m"),
             "projection_point_m": reference.get("projection_point_m"),
@@ -80,6 +82,7 @@ def add_group_controls(
         '<option value="FUAV-G2-ST2">FUAV-G2-ST2 · 打击兵</option>'
         '<option value="FUAV-G2-ST3">FUAV-G2-ST3 · 打击兵</option>'
         '</select>'
+        '<span id="current-guidance-mode" class="status-chip" aria-live="polite">所选单位状态：读取中</span>'
     )
     html = _replace_once(
         html,
@@ -89,6 +92,7 @@ def add_group_controls(
     )
     css = """
     #unit-select { max-width:245px; background:#0d1a2d; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:5px 8px; }
+    #current-guidance-mode { color:#8bd5ff; }
 """
     html = _replace_once(html, "</style>", css + "  </style>", "selector-style")
     html = html.replace(
@@ -114,6 +118,7 @@ def add_group_controls(
         re.DOTALL,
     )
     replacement = r'''    const groupUnitSelect = document.getElementById("unit-select");
+    const groupGuidanceModeChip = document.getElementById("current-guidance-mode");
     const groupQControlRecords = JSON.parse(document.getElementById("group-q-control-records").textContent);
     const groupRecordsByUnit = new Map();
     groupQControlRecords.forEach(record => {
@@ -148,6 +153,27 @@ def add_group_controls(
       if(record&&record.role_mode==="primary_pursuit")return `${unitId}：近端追击，无 A* P/Q`;
       return `${unitId}：当前帧无可用 A* P/Q`;
     }
+    function groupGuidanceModeLabel(record) {
+      if(!record)return "当前帧无控制记录";
+      const labels={
+        astar_q:"A* 路径 · Q 前视制导",
+        potential_field:"人工势场近端追击",
+        scout_standoff:"侦察兵定距监视",
+        follow_scout:"跟随侦察兵",
+        primary_pursuit:"主攻打击兵近端追击",
+      };
+      const roleMode=String(record.role_mode||"");
+      if(labels[roleMode])return labels[roleMode];
+      if(String(record.planning_mode||"")==="astar")return "A* 路径跟踪";
+      if(String(record.planning_mode||"")==="potential_field")return "人工势场追击";
+      return "状态未记录";
+    }
+    function updateGroupGuidanceMode() {
+      const unitId=groupSelectedFriendlyId(),record=groupControlRecordAtCurrentFrame(unitId);
+      groupGuidanceModeChip.textContent=`${unitId}：${groupGuidanceModeLabel(record)}`;
+      groupGuidanceModeChip.dataset.roleMode=String(record&&record.role_mode||"unknown");
+      groupGuidanceModeChip.dataset.planningMode=String(record&&record.planning_mode||"unknown");
+    }
     function losDemoState() {
       const subject=losDemoUnitAndRoute(),record=groupControlRecordAtCurrentFrame();
       if(!subject||!record||!record.q_controls_guidance||!Array.isArray(record.projection_point_m)||!Array.isArray(record.lookahead_point_m))return null;
@@ -176,7 +202,7 @@ def add_group_controls(
     click_replacement = (
         "selectedUnitId=nearest?nearest.unit_id:null;"
         "if(nearest&&nearest.side===\"friendly\"&&groupUnitSelect){groupUnitSelect.value=nearest.unit_id;}"
-        "showSelection(nearest);drawAll();"
+        "showSelection(nearest);updateGroupGuidanceMode();drawAll();"
         "if(typeof drawSpeedChart===\"function\")drawSpeedChart();"
     )
     html = _replace_once(html, click_anchor, click_replacement, "canvas-unit-selection")
@@ -184,6 +210,7 @@ def add_group_controls(
     listeners = r'''    function applyGroupUnitSelection() {
       selectedUnitId=groupSelectedFriendlyId();
       showSelection(unitById(selectedUnitId));
+      updateGroupGuidanceMode();
       drawAll();
       if(typeof drawSpeedChart==="function")drawSpeedChart();
     }
@@ -195,6 +222,18 @@ def add_group_controls(
         '    timeline.addEventListener("input",',
         listeners + '    timeline.addEventListener("input",',
         "unit-selector-listener",
+    )
+    html = _replace_once(
+        html,
+        "    function render() { updateAudit();",
+        "    function render() { updateGroupGuidanceMode();updateAudit();",
+        "selected-unit-mode-render",
+    )
+    html = _replace_once(
+        html,
+        "function routeFor(unitId, frame = currentFrame()) {",
+        'function routeFor(unitId, frame = currentFrame()) { const groupRecord=typeof groupControlRecordAtCurrentFrame==="function"?groupControlRecordAtCurrentFrame(unitId):null;if(groupRecord&&String(groupRecord.planning_mode||"")==="potential_field")return null;',
+        "potential-field-route-visibility",
     )
 
     if filter_motion_chart:
@@ -208,13 +247,99 @@ def add_group_controls(
     return path
 
 
+_XZ_GEOMETRY_RE = re.compile(
+    r"    function xzPlotGeometry\(width,height\) \{[^\n]*\}\n"
+    r"    function xzProject\(point,width,height\) \{[^\n]*\}\n"
+)
+
+_XZ_GEOMETRY = r'''    function xzViewBounds() {
+      return {x:mapBounds[0].slice(),y:mapBounds[2].slice()};
+    }
+    function xzPlotGeometry(width,height) {const base=xzViewBounds(),left=36,top=28,w=Math.max(width-48,1),h=Math.max(height-54,1),camera=xzViewBounds.camera||(xzViewBounds.camera={zoom:1,dx:0,dz:0}),scaleX=w/(base.x[1]-base.x[0])*camera.zoom,scaleZ=h/(base.y[1]-base.y[0])*camera.zoom,cx=(base.x[0]+base.x[1])/2+camera.dx,cz=(base.y[0]+base.y[1])/2+camera.dz,bounds={x:[cx-w/(2*scaleX),cx+w/(2*scaleX)],y:[cz-h/(2*scaleZ),cz+h/(2*scaleZ)]};return {left,right:left+w,top,bottom:top+h,width:w,height:h,scaleX,scaleZ,bounds};}
+    function xzProject(point,width,height) {const p=xzPlotGeometry(width,height),z=point.length>=3?point[2]:point[1];return {x:p.left+(point[0]-p.bounds.x[0])*p.scaleX,y:p.bottom-(z-p.bounds.y[0])*p.scaleZ};}
+'''
+
+_XZ_INTERACTIONS = r'''    /* group-xz-controls-start */
+    canvasXZ.style.cursor="grab";canvasXZ.style.touchAction="none";
+    canvasXZ.addEventListener("wheel",event=>{
+      event.preventDefault();const rect=canvasXZ.getBoundingClientRect(),x=event.clientX-rect.left,z=event.clientY-rect.top,old=xzPlotGeometry(rect.width,rect.height),camera=xzViewBounds.camera;
+      const wx=old.bounds.x[0]+(x-old.left)/old.scaleX,wz=old.bounds.y[0]+(old.bottom-z)/old.scaleZ;
+      camera.zoom=clamp(camera.zoom*(event.deltaY>0?.9:1.1),.25,8);
+      const next=xzPlotGeometry(rect.width,rect.height);camera.dx+=wx-(next.bounds.x[0]+(x-next.left)/next.scaleX);camera.dz+=wz-(next.bounds.y[0]+(next.bottom-z)/next.scaleZ);drawAll();
+    },{passive:false});
+    let xzDrag=null;
+    canvasXZ.addEventListener("pointerdown",event=>{if(event.button!==0)return;event.preventDefault();xzDrag={x:event.clientX,z:event.clientY,id:event.pointerId};canvasXZ.setPointerCapture(event.pointerId);canvasXZ.style.cursor="grabbing";});
+    canvasXZ.addEventListener("pointermove",event=>{if(!xzDrag||xzDrag.id!==event.pointerId)return;const rect=canvasXZ.getBoundingClientRect(),plot=xzPlotGeometry(rect.width,rect.height);xzViewBounds.camera.dx-=(event.clientX-xzDrag.x)/plot.scaleX;xzViewBounds.camera.dz+=(event.clientY-xzDrag.z)/plot.scaleZ;xzDrag.x=event.clientX;xzDrag.z=event.clientY;drawAll();});
+    const endXZDrag=()=>{xzDrag=null;canvasXZ.style.cursor="grab";};
+    canvasXZ.addEventListener("pointerup",endXZDrag);canvasXZ.addEventListener("pointercancel",endXZDrag);canvasXZ.addEventListener("lostpointercapture",endXZDrag);
+    const resetXZView=()=>{endXZDrag();xzViewBounds.camera={zoom:1,dx:0,dz:0};drawAll();};
+    canvasXZ.addEventListener("dblclick",event=>{event.preventDefault();resetXZView();});
+    document.getElementById("reset-xz-camera").addEventListener("click",resetXZView);
+    /* group-xz-controls-end */
+'''
+
+
+def enhance_group_display(html_path: Path) -> Path:
+    """补齐旧版显示能力，并为 X-Z 增加独立缩放、平移和复位。"""
+
+    path = Path(html_path)
+    html = path.read_text(encoding="utf-8")
+    payload_before = re.search(
+        r'<script id="task7-replay-data" type="application/json">(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    if payload_before is None:
+        raise RuntimeError("单组回放缺少 task7-replay-data")
+
+    html = apply_layout(html)
+    if "function xzViewBounds()" not in html:
+        html, count = _XZ_GEOMETRY_RE.subn(_XZ_GEOMETRY, html, count=1)
+        if count != 1:
+            raise RuntimeError(f"单组回放注入点异常: X-Z geometry count={count}")
+        html = _replace_once(
+            html,
+            'bounds=mode==="xy"?plot.bounds:{x:mapBounds[0],y:mapBounds[2]};',
+            "bounds=plot.bounds;",
+            "X-Z visible axis bounds",
+        )
+    if 'id="reset-xz-camera"' not in html:
+        html = _replace_once(
+            html,
+            '<div class="panel-head"><h2>同步 X-Z 侧视图</h2><span class="small">共享 currentFrame</span></div>',
+            '<div class="panel-head"><h2>同步 X-Z 侧视图</h2><button id="reset-xz-camera" type="button" title="恢复完整 X-Z 地图范围">恢复视角</button></div>',
+            "X-Z reset button",
+        )
+    if "group-xz-controls-start" not in html:
+        html = _replace_once(
+            html,
+            '    window.addEventListener("resize",render);',
+            _XZ_INTERACTIONS + '    window.addEventListener("resize",render);',
+            "X-Z interactions",
+        )
+
+    payload_after = re.search(
+        r'<script id="task7-replay-data" type="application/json">(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    if payload_after is None or payload_after.group(1) != payload_before.group(1):
+        raise RuntimeError("显示增强不得改写 task7-replay-data")
+    path.write_text(html, encoding="utf-8")
+    return path
+
+
 def build_q_replay(
     source_path: Path,
     output_path: Path,
     records: Sequence[dict[str, Any]],
 ) -> Path:
     injected = inject_los_lookahead_demo(source_path, output_path)
-    return add_group_controls(injected, records, filter_motion_chart=False)
+    controlled = add_group_controls(injected, records, filter_motion_chart=False)
+    from run_no_cylinder_escape_pair import _postprocess_replay_display
+
+    _postprocess_replay_display(controlled)
+    return enhance_group_display(controlled)
 
 
 def filter_motion_chart_to_selected_unit(html_path: Path) -> Path:
@@ -236,5 +361,6 @@ __all__ = [
     "FRIENDLY_IDS",
     "add_group_controls",
     "build_q_replay",
+    "enhance_group_display",
     "filter_motion_chart_to_selected_unit",
 ]

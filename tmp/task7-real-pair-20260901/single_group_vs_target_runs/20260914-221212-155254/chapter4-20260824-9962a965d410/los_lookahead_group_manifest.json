@@ -1,0 +1,17 @@
+{
+  "status": "complete",
+  "files": [
+    "chapter4_replay.html",
+    "chapter4_replay_los_q_group.html",
+    "chapter4_replay_los_q_group_speed_layout.html",
+    "cross_medium_controls.json",
+    "los_lookahead_group_report.json"
+  ],
+  "sha256": {
+    "chapter4_replay.html": "7c249158856759ff525d4c8b9a607f0715d29c47527b096827ec153e787038fe",
+    "chapter4_replay_los_q_group.html": "e093a20c693182bf5d9b29bd682c1a2f3877d3ff2d3ec241ed09aca652e4bb47",
+    "chapter4_replay_los_q_group_speed_layout.html": "27cb755ad47c13c129b265693e22e9e98d1031b15fc300b5d2c99b5f71761468",
+    "cross_medium_controls.json": "c37b524e90036612ab02e84c334b5cb4fb8db44400b0133db609aee275e6ff6a",
+    "los_lookahead_group_report.json": "da85a8db50713608194f7ee7a7f7cec24ab44a7f6502ce65c0d666f18b8e90d7"
+  }
+}

@@ -1,0 +1,956 @@
+{
+  "collision_distance_m": 1.0,
+  "dt_s": 0.1,
+  "duration_s": 300.0,
+  "enemy_escape_far_m": 1000.0,
+  "enemy_escape_near_m": 300.0,
+  "enemy_escape_threshold_status": "首版暂定工程候选；等待实现效果，并在 Task 8 固定场景预实验复核，不得写成最终论文定值",
+  "enemy_targets": [
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "air",
+      "initial_position_m": [
+        2200.0,
+        2000.0,
+        160.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUAV-T1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "air",
+      "initial_position_m": [
+        2700.0,
+        2600.0,
+        220.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUAV-T2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "underwater",
+      "initial_position_m": [
+        2700.0,
+        950.0,
+        -100.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUAV-T3"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "underwater",
+      "initial_position_m": [
+        2450.0,
+        1350.0,
+        -140.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUAV-T4"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "surface",
+      "initial_position_m": [
+        2200.0,
+        2100.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUSV-T1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "surface",
+      "initial_position_m": [
+        1950.0,
+        2050.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUSV-T2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "surface",
+      "initial_position_m": [
+        2800.0,
+        950.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUSV-T3"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": null,
+      "initial_medium": "surface",
+      "initial_position_m": [
+        2800.0,
+        2750.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "target",
+      "side": "enemy",
+      "unit_id": "EUSV-T4"
+    }
+  ],
+  "friendly_units": [
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G1",
+      "initial_medium": "air",
+      "initial_position_m": [
+        350.0,
+        350.0,
+        120.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "scout",
+      "side": "friendly",
+      "unit_id": "FUAV-G1-SC"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G1",
+      "initial_medium": "air",
+      "initial_position_m": [
+        290.0,
+        300.0,
+        120.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G1-ST1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G1",
+      "initial_medium": "air",
+      "initial_position_m": [
+        250.0,
+        360.0,
+        120.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G1-ST2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G1",
+      "initial_medium": "air",
+      "initial_position_m": [
+        320.0,
+        240.0,
+        120.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G1-ST3"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G2",
+      "initial_medium": "air",
+      "initial_position_m": [
+        520.0,
+        850.0,
+        180.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "scout",
+      "side": "friendly",
+      "unit_id": "FUAV-G2-SC"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G2",
+      "initial_medium": "air",
+      "initial_position_m": [
+        460.0,
+        800.0,
+        180.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G2-ST1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G2",
+      "initial_medium": "air",
+      "initial_position_m": [
+        420.0,
+        860.0,
+        180.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G2-ST2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G2",
+      "initial_medium": "air",
+      "initial_position_m": [
+        490.0,
+        740.0,
+        180.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G2-ST3"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G3",
+      "initial_medium": "underwater",
+      "initial_position_m": [
+        800.0,
+        450.0,
+        -90.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "scout",
+      "side": "friendly",
+      "unit_id": "FUAV-G3-SC"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G3",
+      "initial_medium": "underwater",
+      "initial_position_m": [
+        740.0,
+        400.0,
+        -90.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G3-ST1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G3",
+      "initial_medium": "underwater",
+      "initial_position_m": [
+        700.0,
+        460.0,
+        -90.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G3-ST2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUAV-G3",
+      "initial_medium": "underwater",
+      "initial_position_m": [
+        770.0,
+        340.0,
+        -90.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "uav",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUAV-G3-ST3"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G1",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        300.0,
+        650.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "scout",
+      "side": "friendly",
+      "unit_id": "FUSV-G1-SC"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G1",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        240.0,
+        600.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G1-ST1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G1",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        200.0,
+        660.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G1-ST2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G1",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        270.0,
+        540.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G1-ST3"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G2",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        650.0,
+        300.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "scout",
+      "side": "friendly",
+      "unit_id": "FUSV-G2-SC"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G2",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        590.0,
+        250.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G2-ST1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G2",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        550.0,
+        310.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G2-ST2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G2",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        620.0,
+        190.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G2-ST3"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G3",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        350.0,
+        1050.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "scout",
+      "side": "friendly",
+      "unit_id": "FUSV-G3-SC"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G3",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        290.0,
+        1000.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G3-ST1"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G3",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        250.0,
+        1060.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G3-ST2"
+    },
+    {
+      "initial_angular_velocity_radps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_group_id": "FUSV-G3",
+      "initial_medium": "surface",
+      "initial_position_m": [
+        320.0,
+        940.0,
+        0.0
+      ],
+      "initial_velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "platform": "usv",
+      "role": "striker",
+      "side": "friendly",
+      "unit_id": "FUSV-G3-ST3"
+    }
+  ],
+  "hard_clearance_m": 10.0,
+  "initial_group_targets": {
+    "FUAV-G1": "EUAV-T3",
+    "FUAV-G2": "EUAV-T1",
+    "FUAV-G3": "EUAV-T4",
+    "FUSV-G1": "EUSV-T1",
+    "FUSV-G2": "EUSV-T3",
+    "FUSV-G3": "EUSV-T2"
+  },
+  "map_bounds_m": [
+    [
+      0.0,
+      3000.0
+    ],
+    [
+      0.0,
+      3000.0
+    ],
+    [
+      -200.0,
+      300.0
+    ]
+  ],
+  "obstacles": [
+    {
+      "center_xy_m": [
+        900.0,
+        850.0
+      ],
+      "obstacle_id": "CYL-1",
+      "radius_m": 120.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    },
+    {
+      "center_xy_m": [
+        1350.0,
+        1300.0
+      ],
+      "obstacle_id": "CYL-2",
+      "radius_m": 150.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    },
+    {
+      "center_xy_m": [
+        1650.0,
+        700.0
+      ],
+      "obstacle_id": "CYL-3",
+      "radius_m": 90.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    },
+    {
+      "center_xy_m": [
+        1900.0,
+        1600.0
+      ],
+      "obstacle_id": "CYL-4",
+      "radius_m": 170.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    },
+    {
+      "center_xy_m": [
+        2250.0,
+        1000.0
+      ],
+      "obstacle_id": "CYL-5",
+      "radius_m": 100.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    },
+    {
+      "center_xy_m": [
+        2500.0,
+        1800.0
+      ],
+      "obstacle_id": "CYL-6",
+      "radius_m": 140.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    },
+    {
+      "center_xy_m": [
+        1450.0,
+        2100.0
+      ],
+      "obstacle_id": "CYL-7",
+      "radius_m": 110.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    },
+    {
+      "center_xy_m": [
+        2050.0,
+        2450.0
+      ],
+      "obstacle_id": "CYL-8",
+      "radius_m": 160.0,
+      "z_max_m": 300.0,
+      "z_min_m": -200.0
+    }
+  ],
+  "position_noise_sigma_m": 1.5,
+  "random_seed": 20260824,
+  "replan_period_s": 5.0,
+  "replan_target_displacement_m": 50.0,
+  "repulsion_gain": 40.0,
+  "repulsion_range_m": 200.0,
+  "repulsion_split_m": 50.0,
+  "repulsion_weight_cap": 1.0,
+  "target_noise_seeds": {
+    "EUAV-T1": 13516195273841097167,
+    "EUAV-T2": 18309312643062669159,
+    "EUAV-T3": 8251082963595895175,
+    "EUAV-T4": 16516915944290089061,
+    "EUSV-T1": 6198961098119581292,
+    "EUSV-T2": 12908262488106876420,
+    "EUSV-T3": 207480373433411407,
+    "EUSV-T4": 6246091589955173309
+  },
+  "uav_detection_range_m": 450.0,
+  "uav_follow_soft_limit_m": 250.0,
+  "uav_motion_limits": {
+    "('enemy', 'air')": {
+      "angular_acceleration_max_radps2": 6.283185307179586,
+      "linear_acceleration_max_mps2": 2.25,
+      "p_fixed_radps": 0.0,
+      "q_abs_max_radps": 1.0471975511965976,
+      "q_angular_acceleration_abs_radps2": 3.141592653589793,
+      "r_abs_max_radps": 1.5707963267948966,
+      "r_angular_acceleration_abs_radps2": 6.283185307179586,
+      "u_acceleration_abs_max_mps2": 2.25,
+      "u_max_mps": 20.0,
+      "v_fixed_mps": 0.0,
+      "w_abs_max_mps": 4.0,
+      "w_acceleration_abs_max_mps2": 2.25
+    },
+    "('enemy', 'underwater')": {
+      "angular_acceleration_max_radps2": 3.141592653589793,
+      "linear_acceleration_max_mps2": 1.125,
+      "p_fixed_radps": 0.0,
+      "q_abs_max_radps": 0.5235987755982988,
+      "q_angular_acceleration_abs_radps2": 1.5707963267948966,
+      "r_abs_max_radps": 0.7853981633974483,
+      "r_angular_acceleration_abs_radps2": 3.141592653589793,
+      "u_acceleration_abs_max_mps2": 1.125,
+      "u_max_mps": 10.0,
+      "v_fixed_mps": 0.0,
+      "w_abs_max_mps": 2.0,
+      "w_acceleration_abs_max_mps2": 1.125
+    },
+    "('friendly', 'air')": {
+      "angular_acceleration_max_radps2": 12.566370614359172,
+      "linear_acceleration_max_mps2": 2.25,
+      "p_fixed_radps": 0.0,
+      "q_abs_max_radps": 2.0943951023931953,
+      "q_angular_acceleration_abs_radps2": 6.283185307179586,
+      "r_abs_max_radps": 3.141592653589793,
+      "r_angular_acceleration_abs_radps2": 12.566370614359172,
+      "u_acceleration_abs_max_mps2": 2.25,
+      "u_max_mps": 30.0,
+      "v_fixed_mps": 0.0,
+      "w_abs_max_mps": 6.0,
+      "w_acceleration_abs_max_mps2": 2.25
+    },
+    "('friendly', 'underwater')": {
+      "angular_acceleration_max_radps2": 6.283185307179586,
+      "linear_acceleration_max_mps2": 1.125,
+      "p_fixed_radps": 0.0,
+      "q_abs_max_radps": 1.0471975511965976,
+      "q_angular_acceleration_abs_radps2": 3.141592653589793,
+      "r_abs_max_radps": 1.5707963267948966,
+      "r_angular_acceleration_abs_radps2": 6.283185307179586,
+      "u_acceleration_abs_max_mps2": 1.125,
+      "u_max_mps": 15.0,
+      "v_fixed_mps": 0.0,
+      "w_abs_max_mps": 3.0,
+      "w_acceleration_abs_max_mps2": 1.125
+    }
+  },
+  "uav_scout_standoff_m": 150.0,
+  "usv_detection_range_m": 350.0,
+  "usv_follow_soft_limit_m": 200.0,
+  "usv_motion_limits": {
+    "enemy": {
+      "angular_acceleration_max_radps2": 0.02,
+      "linear_acceleration_max_mps2": 2.0,
+      "planar_acceleration_max_mps2": 2.0,
+      "r_abs_max_radps": 0.1,
+      "u_max_mps": 15.0,
+      "v_fixed_mps": 0.0
+    },
+    "friendly": {
+      "angular_acceleration_max_radps2": 0.03,
+      "linear_acceleration_max_mps2": 3.0,
+      "planar_acceleration_max_mps2": 3.0,
+      "r_abs_max_radps": 0.15,
+      "u_max_mps": 22.5,
+      "v_fixed_mps": 0.0
+    }
+  },
+  "usv_scout_standoff_m": 100.0,
+  "voxel_size_m": 25.0,
+  "water_surface_z_m": 0.0,
+  "waypoint_radius_m": 5.0
+}

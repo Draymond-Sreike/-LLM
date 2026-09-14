@@ -593,6 +593,7 @@ def run_experiment(
     )
     charted_replay = Path(chart_result["output_path"])
     group_replay_overlay.filter_motion_chart_to_selected_unit(charted_replay)
+    group_replay_overlay.enhance_group_display(charted_replay)
 
     result_payload = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
     metrics = _group_metrics(engine)

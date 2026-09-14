@@ -32,12 +32,14 @@ class _Ids(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.ids: set[str] = set()
+        self.counts: dict[str, int] = {}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         del tag
         identifier = dict(attrs).get("id")
         if identifier:
             self.ids.add(identifier)
+            self.counts[identifier] = self.counts.get(identifier, 0) + 1
 
 
 def _json_script(html: str, script_id: str):
@@ -83,10 +85,25 @@ class GroupReplayOverlayTests(unittest.TestCase):
                     "motion-parameter-controls",
                     "task7-motion-series",
                     "group-q-control-records",
+                    "fixed-toolbar-style",
+                    "fixed-toolbar-layout",
+                    "current-guidance-mode",
+                    "reset-xy-camera",
+                    "reset-xz-camera",
                 }.issubset(parser.ids)
+            )
+            self.assertEqual(
+                {identifier: count for identifier, count in parser.counts.items() if count != 1},
+                {},
+                "最终单组回放中的 DOM id 必须唯一",
             )
 
             payload = _json_script(html, "task7-replay-data")
+            base_payload = _json_script(
+                (output_dir / "chapter4_replay.html").read_text(encoding="utf-8"),
+                "task7-replay-data",
+            )
+            self.assertEqual(payload, base_payload, "显示层不得改写仿真回放数据")
             self.assertEqual(payload["map_bounds_m"], [[0.0, 3000.0], [0.0, 3000.0], [-200.0, 300.0]])
             self.assertEqual(len(payload["obstacles"]), 8)
             self.assertTrue(payload["frames"])
@@ -96,6 +113,7 @@ class GroupReplayOverlayTests(unittest.TestCase):
             controls = _json_script(html, "group-q-control-records")
             self.assertEqual(len(controls), 12)
             self.assertEqual({record["unit_id"] for record in controls}, EXPECTED_IDS - {"EUAV-T1"})
+            self.assertTrue(all("planning_mode" in record for record in controls))
 
             report = json.loads(
                 (output_dir / "los_lookahead_group_report.json").read_text(encoding="utf-8")
@@ -128,6 +146,16 @@ class GroupReplayOverlayTests(unittest.TestCase):
             )
             check_path.unlink()
             self.assertEqual(checked.returncode, 0, checked.stderr)
+
+            for qa_name in ("qa_fixed_toolbar.cjs", "qa_group_projection_controls.cjs"):
+                qa = subprocess.run(
+                    ["node", str(EXPERIMENT_ROOT / qa_name), str(replay_path)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(qa.returncode, 0, qa.stdout + qa.stderr)
 
         self.assertEqual(summary["record_count"], 12)
         self.assertEqual(summary["termination"], "timeout")
