@@ -252,6 +252,29 @@ _XZ_GEOMETRY_RE = re.compile(
     r"    function xzProject\(point,width,height\) \{[^\n]*\}\n"
 )
 
+_XY_GEOMETRY_RE = re.compile(
+    r"function xyViewBounds\(\) \{.*?\n    \}\n"
+    r"    function xyPlotGeometry\(width,height\) \{[^\n]*\}\n"
+    r"    function xyProject\(point,width,height\) \{[^\n]*\}\n",
+    re.DOTALL,
+)
+
+_XY_GEOMETRY = r'''    /* group-xy-geometry-start */
+    function xyViewBounds() {
+      return {x:mapBounds[0].slice(),y:mapBounds[1].slice()};
+    }
+    function xyPlotGeometry(width,height) {const base=xyViewBounds(),pad=30,availableWidth=Math.max(width-2*pad,1),availableHeight=Math.max(height-2*pad,1),spanX=base.x[1]-base.x[0],spanY=base.y[1]-base.y[0],baseScale=Math.min(availableWidth/spanX,availableHeight/spanY),viewportWidth=spanX*baseScale,viewportHeight=spanY*baseScale,left=pad+(availableWidth-viewportWidth)/2,top=pad+(availableHeight-viewportHeight)/2,camera=xyViewBounds.camera||(xyViewBounds.camera={zoom:1,dx:0,dy:0}),scale=baseScale*camera.zoom,cx=(base.x[0]+base.x[1])/2+camera.dx,cy=(base.y[0]+base.y[1])/2+camera.dy,bounds={x:[cx-viewportWidth/(2*scale),cx+viewportWidth/(2*scale)],y:[cy-viewportHeight/(2*scale),cy+viewportHeight/(2*scale)]};return {left,right:left+viewportWidth,top,bottom:top+viewportHeight,width:viewportWidth,height:viewportHeight,scale,bounds};}
+    function xyProject(point,width,height) {const p=xyPlotGeometry(width,height);return {x:p.left+(point[0]-p.bounds.x[0])*p.scale,y:p.bottom-(point[1]-p.bounds.y[0])*p.scale};}
+    /* group-xy-geometry-end */
+'''
+
+_GROUP_PROJECTION_LAYOUT_STYLE = r'''<style id="group-projection-layout-style">
+  @media (min-width:901px) {
+    .speed-layout > .speed-mini-row { grid-template-columns:minmax(360px,2fr) minmax(0,3fr); }
+  }
+</style>
+'''
+
 _XZ_GEOMETRY = r'''    function xzViewBounds() {
       return {x:mapBounds[0].slice(),y:mapBounds[2].slice()};
     }
@@ -293,6 +316,20 @@ def enhance_group_display(html_path: Path) -> Path:
         raise RuntimeError("单组回放缺少 task7-replay-data")
 
     html = apply_layout(html)
+    if (
+        'id="speed-layout-style"' in html
+        and 'id="group-projection-layout-style"' not in html
+    ):
+        html = _replace_once(
+            html,
+            "</head>",
+            _GROUP_PROJECTION_LAYOUT_STYLE + "</head>",
+            "group projection width allocation",
+        )
+    if "group-xy-geometry-start" not in html:
+        html, count = _XY_GEOMETRY_RE.subn(_XY_GEOMETRY, html, count=1)
+        if count != 1:
+            raise RuntimeError(f"单组回放注入点异常: X-Y geometry count={count}")
     if "function xzViewBounds()" not in html:
         html, count = _XZ_GEOMETRY_RE.subn(_XZ_GEOMETRY, html, count=1)
         if count != 1:

@@ -6,6 +6,28 @@ const html = fs.readFileSync(process.argv[2], "utf8");
 assert.equal((html.match(/id="reset-xz-camera"/g) || []).length, 1, "one X-Z reset button");
 assert.equal((html.match(/id="current-guidance-mode"/g) || []).length, 1, "one selected-unit mode chip");
 
+const xyGeometryBlock = html.match(/\/\* group-xy-geometry-start \*\/([\s\S]*?)\/\* group-xy-geometry-end \*\//);
+assert.ok(xyGeometryBlock, "executable group X-Y geometry block must exist");
+const xyContext = {mapBounds: [[0, 3000], [0, 3000], [-200, 300]]};
+vm.runInNewContext(xyGeometryBlock[1], xyContext);
+const fullMapXY = xyContext.xyPlotGeometry(760, 420);
+assert.deepEqual(Array.from(fullMapXY.bounds.x), [0, 3000], "reset X range is the 3 km map");
+assert.deepEqual(Array.from(fullMapXY.bounds.y), [0, 3000], "reset Y range is the 3 km map");
+assert.equal(fullMapXY.width, fullMapXY.height, "X-Y map viewport stays square on a wide canvas");
+xyContext.xyViewBounds.camera.dx = 400;
+const pannedXY = xyContext.xyPlotGeometry(760, 420);
+assert.deepEqual(Array.from(pannedXY.bounds.x), [400, 3400], "X-Y panning remains free beyond the map boundary");
+
+const projectionLayout = html.match(/<style id="group-projection-layout-style">([\s\S]*?)<\/style>/);
+assert.ok(projectionLayout, "group projection width allocation style must exist");
+assert.ok(
+  html.indexOf('id="group-projection-layout-style"') > html.indexOf('id="speed-layout-style"'),
+  "group projection width allocation must override the base equal-column layout",
+);
+const desktopFractions = Array.from(projectionLayout[1].matchAll(/([0-9]+(?:\.[0-9]+)?)fr/g), match => Number(match[1]));
+assert.ok(desktopFractions.length >= 2, "desktop X-Y/X-Z column fractions must be readable");
+assert.ok(desktopFractions[1] > desktopFractions[0], "X-Z receives more horizontal space than X-Y");
+
 const block = html.match(/\/\* group-xz-controls-start \*\/([\s\S]*?)\/\* group-xz-controls-end \*\//);
 assert.ok(block, "executable X-Z interaction block must exist");
 
@@ -83,4 +105,4 @@ resetHandler();
 assert.deepEqual({...xzViewBounds.camera}, {zoom: 1, dx: 0, dz: 0});
 assert.ok(drawCalls >= 4, "all interactions redraw the synchronized views");
 
-console.log("PASS: X-Z wheel zoom, drag pan, and both reset paths are executable");
+console.log("PASS: X-Y reset bounds/free pan, wider X-Z allocation, and X-Z controls are executable");

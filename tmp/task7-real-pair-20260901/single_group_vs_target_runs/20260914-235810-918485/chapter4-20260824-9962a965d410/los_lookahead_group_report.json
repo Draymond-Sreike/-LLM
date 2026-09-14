@@ -1,0 +1,188 @@
+{
+  "experiment": "single_group_vs_frozen_enemy_pursuit",
+  "runtime_unit_ids": [
+    "EUAV-T1",
+    "FUAV-G2-SC",
+    "FUAV-G2-ST1",
+    "FUAV-G2-ST2",
+    "FUAV-G2-ST3"
+  ],
+  "initial_assignment": {
+    "group_id": "FUAV-G2",
+    "target_id": "EUAV-T1",
+    "scout_id": "FUAV-G2-SC",
+    "striker_ids": [
+      "FUAV-G2-ST1",
+      "FUAV-G2-ST2",
+      "FUAV-G2-ST3"
+    ],
+    "handed_off": false
+  },
+  "target_contract": {
+    "target_id": "EUAV-T1",
+    "behavior": "frozen_one_to_one_enemy_escape",
+    "initial_position_m": [
+      2200.0,
+      2000.0,
+      160.0
+    ],
+    "initial_medium": "air",
+    "predictive_escape": true,
+    "corner_escape": true,
+    "threats": "alive_group_strikers_only"
+  },
+  "control_contract": {
+    "planning": "3d_astar",
+    "projection_and_arc_length_are_3d": true,
+    "lookahead_distance_m": 100.0,
+    "q_controls_astar_guidance": true,
+    "handoff_distance_m": 450.0,
+    "scout_standoff_m": 150.0,
+    "follow_soft_limit_m": 250.0,
+    "one_primary_two_backups": true,
+    "contact_distance_m": 1.0,
+    "effective_contact": "striker_and_enemy_both_exit",
+    "scout_contact_ignored": true
+  },
+  "environment_contract": {
+    "map_bounds_m": [
+      [
+        0.0,
+        3000.0
+      ],
+      [
+        0.0,
+        3000.0
+      ],
+      [
+        -200.0,
+        300.0
+      ]
+    ],
+    "water_surface_z_m": 0.0,
+    "obstacle_count": 8,
+    "hard_clearance_m": 10.0,
+    "repulsion_range_m": 200.0,
+    "dt_s": 0.1,
+    "duration_s": 300.0
+  },
+  "metrics": {
+    "trace_frame_count": 1198,
+    "control_record_count": 4788,
+    "handoff_time_s": 101.7,
+    "primary_history": [
+      {
+        "time_s": 101.7,
+        "primary_striker": "FUAV-G2-ST2"
+      },
+      {
+        "time_s": 119.7,
+        "primary_striker": null
+      }
+    ],
+    "q_control_steps_by_unit": {
+      "FUAV-G2-SC": 973,
+      "FUAV-G2-ST1": 0,
+      "FUAV-G2-ST2": 0,
+      "FUAV-G2-ST3": 0
+    },
+    "role_mode_steps_by_unit": {
+      "FUAV-G2-SC": {
+        "astar_q": 973,
+        "potential_field": 43,
+        "scout_standoff": 181
+      },
+      "FUAV-G2-ST1": {
+        "follow_scout": 1197
+      },
+      "FUAV-G2-ST2": {
+        "follow_scout": 1016,
+        "primary_pursuit": 181
+      },
+      "FUAV-G2-ST3": {
+        "follow_scout": 1197
+      }
+    },
+    "maximum_cross_track_distance_m_by_unit": {
+      "FUAV-G2-SC": 44.21095701577275,
+      "FUAV-G2-ST1": null,
+      "FUAV-G2-ST2": null,
+      "FUAV-G2-ST3": null
+    },
+    "enemy_threat_excludes_scout": true,
+    "enemy_corner_escape_events": [
+      {
+        "time_s": 100.4,
+        "event": "entered",
+        "phase": "primary_exit",
+        "threat_id": "FUAV-G2-ST2",
+        "primary_axis": 1,
+        "corner_sides": [
+          1,
+          1
+        ],
+        "target_m": [
+          2962.161070974595,
+          2600.0,
+          225.0
+        ]
+      },
+      {
+        "time_s": 112.5,
+        "event": "phase_changed",
+        "phase": "secondary_exit",
+        "threat_id": "FUAV-G2-ST2",
+        "primary_axis": 1,
+        "corner_sides": [
+          1,
+          1
+        ],
+        "target_m": [
+          2600.0,
+          2600.0,
+          225.0
+        ]
+      }
+    ],
+    "collisions": [
+      {
+        "time_s": 119.66334057687949,
+        "friendly_id": "FUAV-G2-ST2",
+        "enemy_id": "EUAV-T1",
+        "position_m": [
+          2765.5416740657492,
+          2652.1406936814574,
+          174.1220497033648
+        ]
+      }
+    ]
+  },
+  "result": {
+    "diagnostics": [],
+    "end_time_s": 119.7,
+    "exited_friendlies": [
+      "FUAV-G2-ST2"
+    ],
+    "remaining_targets": [],
+    "t_all_s": 119.7,
+    "termination": "success"
+  },
+  "motion_chart": {
+    "source_path": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410\\chapter4_replay_los_q_group.html",
+    "output_path": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410\\chapter4_replay_los_q_group_speed_layout.html",
+    "source_payload_sha256": "495548d513ff50d6bca6763c6cb073c5a0f778df0700f5281b79a2b3f8653447",
+    "control_path": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410\\cross_medium_controls.json",
+    "friendly_unit_count": 4,
+    "control_record_count": 4788,
+    "unmatched_control_count": 0,
+    "available_point_count": 58445,
+    "missing_value_count": 3851
+  },
+  "artifacts": {
+    "output_dir": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410",
+    "base_replay_html": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410\\chapter4_replay.html",
+    "q_replay_html": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410\\chapter4_replay_los_q_group.html",
+    "replay_html": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410\\chapter4_replay_los_q_group_speed_layout.html",
+    "controls_json": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\single_group_vs_target_runs\\20260914-235810-918485\\chapter4-20260824-9962a965d410\\cross_medium_controls.json"
+  }
+}

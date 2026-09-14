@@ -1,0 +1,2 @@
+time_s,code,friendly_id,enemy_id,x_m,y_m,z_m,effective,details
+119.66334057687949,collision,FUAV-G2-ST2,EUAV-T1,2765.5416740657492,2652.1406936814574,174.1220497033648,True,普通打击兵—敌方目标连续有效碰撞
