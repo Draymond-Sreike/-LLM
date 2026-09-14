@@ -1,0 +1,27 @@
+{
+  "files": [
+    "config.json",
+    "states.csv",
+    "estimates.csv",
+    "assignments.csv",
+    "routes.json",
+    "events.csv",
+    "diagnostics.json",
+    "result.json",
+    "chapter4_replay.html"
+  ],
+  "random_seed": 20260824,
+  "run_contract": "同步、非墙钟实时；5 s 是仿真周期；规划墙钟只进入 diagnostics.json",
+  "sha256": {
+    "assignments.csv": "c3735e348e1a8c6c2396be16c9d452ab4d4d1e6c53401e94de34191291c56e33",
+    "chapter4_replay.html": "9229d1141d26d638e1e01de544b906048132fcadec5493fab99404750467b437",
+    "config.json": "c87ac5ed2ac62a42fd8bcad9667d8851c28ba74f9b1903e909347e5dfbbd26f1",
+    "diagnostics.json": "9f53ae7d6787a34e7b18574767fff77183c9aafdc546b93b3d91f83f8f6a70cf",
+    "estimates.csv": "b067ce04fac72d9a649f1a4fd7a218dc4e55dcc86280601e18c8fe387ad16737",
+    "events.csv": "67c94a3f882018db99208081017af67a2804d94de0c9ef67f8f3f49feab64f3e",
+    "result.json": "a041eebbd6eb63c0c23512a9b79ec85ebd3fdbf079c76c7f457c127f17dfc96c",
+    "routes.json": "44fbe02bec3e5130c214bbba90686f95840c79f44508d6be33dfb6c4356bf44b",
+    "states.csv": "3c16ab4bb2bbf7f9fe4eb68ceb00d791c45cbec72f0e65462761583da2ab5fc4"
+  },
+  "status": "complete"
+}
