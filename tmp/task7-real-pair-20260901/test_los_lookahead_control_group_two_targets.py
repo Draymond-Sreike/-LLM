@@ -608,6 +608,31 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                 self.assertTrue(record["planning_snapshot_used"])
                 self.assertTrue(record["estimate_identity_matches_snapshot"])
 
+    def test_following_striker_control_records_mark_inherited_scout_guidance(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            engine._run_one_step()
+
+            follower_records = [
+                record
+                for record in engine.control_records
+                if record["unit_id"] in module.STRIKER_IDS
+                and record["reference"]["role_mode"] == "follow_scout"
+            ]
+            self.assertTrue(follower_records)
+            self.assertTrue(
+                all(
+                    record["planning_input_source"] == "inherited_scout_guidance"
+                    and not record["planning_snapshot_used"]
+                    and not record["estimate_identity_matches_snapshot"]
+                    for record in follower_records
+                )
+            )
+
     def test_one_primary_per_target_and_mutual_destruction_ignores_scout_contact(self) -> None:
         module = _target_module()
         previous = {
@@ -859,6 +884,15 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                 reassignment_events=(),
             )
             output_html = q_path.read_text(encoding="utf-8")
+            audit_subtitle = re.search(
+                r'<h2>双目标任务审计</h2><span class="small">(.*?)</span>',
+                output_html,
+            )
+            self.assertIsNotNone(audit_subtitle)
+            self.assertEqual(
+                audit_subtitle.group(1),
+                "读取公开 task7-replay-data 与 timeline.value",
+            )
             runtime_match = re.search(
                 r'<script id="two-target-audit-runtime">(.*?)</script>',
                 output_html,
@@ -934,6 +968,42 @@ console.log(JSON.stringify({initial, afterDrag, frameCount: payload.frames.lengt
             self.assertEqual(len(calls), 1)
             manifest_path = Path(summary["output_dir"]) / "single_group_vs_two_targets_manifest.json"
             self.assertEqual(calls[0][0], json.loads(manifest_path.read_text(encoding="utf-8")))
+
+    def test_artifact_completion_and_goal_status_distinguish_success_from_timeout(self) -> None:
+        module = _target_module()
+        status_builder = getattr(module, "_execution_status", None)
+        self.assertTrue(callable(status_builder))
+
+        success_status = status_builder(
+            events.RunResult("success", 12.5, 12.5, (), ())
+        )
+        timeout_status = status_builder(
+            events.RunResult("timeout", 0.1, None, ("EUAV-T1",), ())
+        )
+        self.assertEqual(success_status["artifact_status"], "complete")
+        self.assertEqual(success_status["goal_status"], "success")
+        self.assertTrue(success_status["goal_satisfied"])
+        self.assertEqual(timeout_status["artifact_status"], "complete")
+        self.assertEqual(timeout_status["goal_status"], "timeout")
+        self.assertFalse(timeout_status["goal_satisfied"])
+
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            summary = module.run_experiment(duration_s=0.1, output_parent=Path(temp_dir))
+            output_dir = Path(summary["output_dir"])
+            manifest = json.loads(
+                (output_dir / "single_group_vs_two_targets_manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(summary["termination"], "timeout")
+            self.assertEqual(summary["exit_code"], 0)
+            self.assertEqual(summary["artifact_status"], "complete")
+            self.assertEqual(summary["goal_status"], "timeout")
+            self.assertFalse(summary["goal_satisfied"])
+            self.assertEqual(manifest["status"], "complete")
+            self.assertEqual(manifest["artifact_status"], "complete")
+            self.assertEqual(manifest["goal_status"], "timeout")
+            self.assertFalse(manifest["goal_satisfied"])
 
     def test_short_run_has_current_target_reassignment_audit_replay_and_valid_hashes(self) -> None:
         module = _target_module()

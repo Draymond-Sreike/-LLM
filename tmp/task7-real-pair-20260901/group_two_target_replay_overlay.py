@@ -166,7 +166,7 @@ def add_current_target_evidence(
     audit_json = json.dumps(audit, ensure_ascii=False, separators=(",", ":"))
     panel = r'''
     <section id="two-target-audit-panel" class="panel two-target-audit-panel" aria-label="双目标任务审计">
-      <div class="panel-head"><h2>双目标任务审计</h2><span class="small">共享 currentFrame</span></div>
+      <div class="panel-head"><h2>双目标任务审计</h2><span class="small">读取公开 task7-replay-data 与 timeline.value</span></div>
       <div class="two-target-audit-readout">
         <span id="two-target-current-target" class="status-chip">当前目标：读取中</span>
         <span id="two-target-reassignment-time" class="status-chip">真实重分配时间：未发生</span>

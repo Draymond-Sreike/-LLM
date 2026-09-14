@@ -391,6 +391,12 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         decision: object,
         snapshot: object | None,
     ) -> dict[str, Any]:
+        if decision is None:
+            return {
+                "planning_input_source": "inherited_scout_guidance",
+                "planning_snapshot_used": False,
+                "estimate_identity_matches_snapshot": False,
+            }
         target_id = str(getattr(decision, "target_id", ""))
         target_estimate = getattr(decision, "target_estimate", None)
         snapshot_estimates = getattr(snapshot, "target_estimates", {})
@@ -651,6 +657,23 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _execution_status(result: object) -> dict[str, Any]:
+    """从真实终止结果拆分产物完成状态与目标是否满足。"""
+
+    if isinstance(result, dict):
+        termination = result.get("termination")
+        t_all_s = result.get("t_all_s")
+    else:
+        termination = getattr(result, "termination", None)
+        t_all_s = getattr(result, "t_all_s", None)
+    termination = str(termination)
+    return {
+        "artifact_status": "invalid" if termination == "invalid" else "complete",
+        "goal_status": termination,
+        "goal_satisfied": termination == "success" and t_all_s is not None,
+    }
 
 
 def _group_metrics(engine: SingleGroupTwoTargetEngine) -> dict[str, Any]:
@@ -938,8 +961,10 @@ def run_experiment(
     )
     manifest_path = output_dir / "single_group_vs_two_targets_manifest.json"
     files = (base_replay, q_replay, charted_replay, controls_path, report_path)
+    execution_status = _execution_status(completed.result)
     manifest = {
-        "status": "invalid" if completed.result.termination == "invalid" else "complete",
+        "status": execution_status["artifact_status"],
+        **execution_status,
         "files": [path.name for path in files],
         "sha256": {path.name: _sha256(path) for path in files},
     }
@@ -951,6 +976,7 @@ def run_experiment(
     group_two_target_replay_overlay.validate_manifest(manifest, output_dir)
     summary = {
         "exit_code": 1 if completed.result.termination == "invalid" else 0,
+        **execution_status,
         "termination": completed.result.termination,
         "output_dir": str(output_dir.resolve()),
         "replay_html": str(charted_replay.resolve()),
