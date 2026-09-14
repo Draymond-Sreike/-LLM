@@ -63,6 +63,11 @@ class GroupReplayOverlayTests(unittest.TestCase):
             replay_path = Path(summary["replay_html"])
             html = replay_path.read_text(encoding="utf-8")
 
+            self.assertEqual(
+                (output_dir / ".gitattributes").read_bytes(),
+                b"* -text\n",
+            )
+
             parser = _Ids()
             parser.feed(html)
             self.assertTrue(

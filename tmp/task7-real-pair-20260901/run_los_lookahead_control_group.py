@@ -576,6 +576,7 @@ def run_experiment(
         completed = engine.run()
 
     output_dir = Path(completed.output_dir)
+    (output_dir / ".gitattributes").write_bytes(b"* -text\n")
     controls_path = output_dir / "cross_medium_controls.json"
     controls_path.write_text(
         json.dumps(_jsonable(engine.control_records), ensure_ascii=False, indent=2) + "\n",
