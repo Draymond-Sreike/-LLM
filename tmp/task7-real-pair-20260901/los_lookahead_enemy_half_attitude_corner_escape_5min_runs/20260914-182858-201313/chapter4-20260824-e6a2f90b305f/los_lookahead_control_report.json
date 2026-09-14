@@ -1,0 +1,151 @@
+{
+  "experiment": "enemy_half_attitude_corner_escape_with_real_los_q_control",
+  "control_contract": {
+    "reference_mode": "los_projected_fixed_lookahead_q",
+    "lookahead_distance_m": 100.0,
+    "projection_and_arc_length_are_3d": true,
+    "q_controls_astar_guidance": true,
+    "potential_field_handoff_unchanged": true,
+    "environment_safety_layer_unchanged": true
+  },
+  "parameter_audit": {
+    "baseline_config": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\smooth_cross_medium_handoff_runs\\20260912-124315-605800\\chapter4-20260824-75e98758186b\\config.json",
+    "full_config_json_equal": false,
+    "start_positions_equal": true,
+    "friendly_start_m": [
+      460.0,
+      800.0,
+      180.0
+    ],
+    "enemy_start_m": [
+      2200.0,
+      2000.0,
+      160.0
+    ],
+    "enemy_half_attitude": {
+      "enabled": true,
+      "friendly_attitude_ratio": 0.5,
+      "linear_acceleration_matches_friendly": true,
+      "attitude_ratios_match": true,
+      "preserved_lower_speed_fields": [
+        "u_max_mps",
+        "w_abs_max_mps"
+      ],
+      "equal_linear_acceleration_fields": [
+        "linear_acceleration_max_mps2",
+        "u_acceleration_abs_max_mps2",
+        "w_acceleration_abs_max_mps2"
+      ],
+      "scaled_attitude_fields": [
+        "q_abs_max_radps",
+        "r_abs_max_radps",
+        "angular_acceleration_max_radps2",
+        "q_angular_acceleration_abs_radps2",
+        "r_angular_acceleration_abs_radps2"
+      ],
+      "differing_fields_by_medium": {
+        "air": [
+          "angular_acceleration_max_radps2",
+          "q_abs_max_radps",
+          "q_angular_acceleration_abs_radps2",
+          "r_abs_max_radps",
+          "r_angular_acceleration_abs_radps2",
+          "u_max_mps",
+          "w_abs_max_mps"
+        ],
+        "underwater": [
+          "angular_acceleration_max_radps2",
+          "q_abs_max_radps",
+          "q_angular_acceleration_abs_radps2",
+          "r_abs_max_radps",
+          "r_angular_acceleration_abs_radps2",
+          "u_max_mps",
+          "w_abs_max_mps"
+        ]
+      }
+    }
+  },
+  "enemy_corner_escape": {
+    "enabled": true,
+    "warning_range_m": 200.0,
+    "release_range_m": 300.0,
+    "target_clearance_m": 400.0,
+    "strategy": "threat_aware_two_stage_3d_inward_corridor_with_geometric_hysteresis",
+    "events": [
+      {
+        "time_s": 100.7,
+        "event": "entered",
+        "phase": "primary_exit",
+        "primary_axis": 1,
+        "corner_sides": [
+          1,
+          1
+        ],
+        "target_m": [
+          2962.576078972281,
+          2600.0,
+          75.0
+        ],
+        "enemy_position_m": [
+          2962.576078972281,
+          2800.9634207681474,
+          4.658201495066928
+        ],
+        "friendly_position_m": [
+          2616.4452588174377,
+          2539.0958251990182,
+          172.6384980131044
+        ]
+      },
+      {
+        "time_s": 113.2,
+        "event": "phase_changed",
+        "phase": "secondary_exit",
+        "primary_axis": 1,
+        "corner_sides": [
+          1,
+          1
+        ],
+        "target_m": [
+          2600.0,
+          2600.0,
+          75.0
+        ],
+        "enemy_position_m": [
+          2897.1887852031596,
+          2699.1808324144667,
+          34.12286531188041
+        ],
+        "friendly_position_m": [
+          2889.729658601194,
+          2704.0803793296795,
+          17.479757377190243
+        ]
+      }
+    ]
+  },
+  "result": {
+    "diagnostics": [],
+    "end_time_s": 121.7,
+    "exited_friendlies": [
+      "FUAV-G2-ST1"
+    ],
+    "remaining_targets": [],
+    "t_all_s": 121.7,
+    "termination": "success"
+  },
+  "metrics": {
+    "trace_frame_count": 1218,
+    "controller_record_count": 1217,
+    "q_control_record_count": 1015,
+    "maximum_cross_track_distance_m": 48.4051616962494,
+    "motion_chart_available_point_count": 15623,
+    "motion_chart_unmatched_control_count": 0
+  },
+  "artifacts": {
+    "output_dir": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\los_lookahead_enemy_half_attitude_corner_escape_5min_runs\\20260914-182858-201313\\chapter4-20260824-e6a2f90b305f",
+    "replay_html": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\los_lookahead_enemy_half_attitude_corner_escape_5min_runs\\20260914-182858-201313\\chapter4-20260824-e6a2f90b305f\\chapter4_replay_los_q_control_speed_layout.html",
+    "q_control_replay_html": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\los_lookahead_enemy_half_attitude_corner_escape_5min_runs\\20260914-182858-201313\\chapter4-20260824-e6a2f90b305f\\chapter4_replay_los_q_control.html",
+    "controls_json": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\los_lookahead_enemy_half_attitude_corner_escape_5min_runs\\20260914-182858-201313\\chapter4-20260824-e6a2f90b305f\\cross_medium_controls.json"
+  }
+}

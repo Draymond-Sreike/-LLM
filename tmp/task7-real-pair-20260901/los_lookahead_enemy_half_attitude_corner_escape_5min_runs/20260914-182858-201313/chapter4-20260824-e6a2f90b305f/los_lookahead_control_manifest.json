@@ -1,0 +1,17 @@
+{
+  "status": "complete",
+  "files": [
+    "chapter4_replay.html",
+    "chapter4_replay_los_q_control.html",
+    "chapter4_replay_los_q_control_speed_layout.html",
+    "cross_medium_controls.json",
+    "los_lookahead_control_report.json"
+  ],
+  "sha256": {
+    "chapter4_replay.html": "6077b1048890f8e9eb823b1d78b7eea0367d1150311ea7fc1790d67fac996eed",
+    "chapter4_replay_los_q_control.html": "06e155e8024099ff124e99f823ddac90e1b9de7aac0e72a24ec1fc2a056403e2",
+    "chapter4_replay_los_q_control_speed_layout.html": "47cd236edc2e0c04a8f3053de152d407c022df8fcf3897e2260b5e6095493b90",
+    "cross_medium_controls.json": "d33ac21ec92b97c48581cf078d2be8e701a4386aae129020f34fe84ac1003628",
+    "los_lookahead_control_report.json": "cfb070a179df6f59ba959936d9988255374ab8aeb0fa88b1afa6bdc694320f1d"
+  }
+}

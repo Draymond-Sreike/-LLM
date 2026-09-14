@@ -1,0 +1,30 @@
+{
+  "gains": {
+    "kp": 64,
+    "kd": 15,
+    "ki": 0.2,
+    "antiwindup": 1,
+    "integral_limit": 0.005
+  },
+  "eligible": true,
+  "selected_candidate_index": 1,
+  "selected_using": "Among fast-pass candidates with all strict stops <=1.75s, prefer smallest kp then kd; otherwise report failure.",
+  "profile_sha256": "7012d2e9d8b76cb04de78a4e9003147d0c6681a0213c4fc3d576a6e120b7bd54",
+  "controller_sha256": "6c4a4a4aa6e0c46184ded8a0629299092c44567d80899ad702f9f81acb1f5d49",
+  "calibration_sha256": "65f959449fbdad69b4d47a4fab3ccc8f5e2a64a89e53722dce485c6a680bfb0a",
+  "calibration_script_sha256": "59b8ba9f7e70762c96559b606fd8b3d958981c0bdcea295289792f6f685cff8c",
+  "stop_protocol_sha256": "5b7c156945cce5b0e0da7398681e65cac8ad17b2ae504258f677fa4d9889d3fc",
+  "max_strict_stop_s": 1.6300000000000008,
+  "selected_case_ids": [
+    "cal_yaw25",
+    "cal_pitch20",
+    "cal_mixed",
+    "cal_reversal"
+  ],
+  "selected_rows_sha256": {
+    "cal_yaw25": "79ba33061bf92774b991a3325cd80f240af71e9f28ee7687f806590fef892400",
+    "cal_pitch20": "c5f7d53222d74489a3ffa7f63fc87375b46075bf1a3314a16285ab3b7d9a5d92",
+    "cal_mixed": "4c7b2057ce899ae1470fbe0ecb8559c6e953d55325675b37eb4171231f540e89",
+    "cal_reversal": "2997411a589d610b723da3866f8be4fae10ccd8325b77beb6ce0299ec4298f3d"
+  }
+}

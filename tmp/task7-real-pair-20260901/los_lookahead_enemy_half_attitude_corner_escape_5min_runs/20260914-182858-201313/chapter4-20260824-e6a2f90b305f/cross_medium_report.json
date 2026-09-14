@@ -1,0 +1,98 @@
+{
+  "output_dir": "C:\\Users\\64183\\.codex\\worktrees\\7abe\\无人机集群与LLM仿真\\tmp\\task7-real-pair-20260901\\los_lookahead_enemy_half_attitude_corner_escape_5min_runs\\20260914-182858-201313\\chapter4-20260824-e6a2f90b305f",
+  "record_count": 1217,
+  "transitions": [
+    {
+      "time_s": 0.0,
+      "planning_mode": "astar",
+      "medium": "air"
+    },
+    {
+      "time_s": 101.5,
+      "planning_mode": "potential_field",
+      "medium": "air"
+    }
+  ],
+  "underwater_control_steps": 0,
+  "contract_error_steps": 0,
+  "safety_call_errors": 0,
+  "minimum_z_m": 16.87570927543024,
+  "samples": [
+    {
+      "time_s": 110.0,
+      "mode": "potential_field",
+      "medium": "air",
+      "speed_mps": 29.993374006595104,
+      "reference_speed_mps": 30.0
+    }
+  ],
+  "limits": {
+    "('enemy', 'air')": {
+      "u_max_mps": 20.0,
+      "w_abs_max_mps": 4.0,
+      "linear_acceleration_max_mps2": 2.25,
+      "q_abs_max_radps": 1.0471975511965976,
+      "r_abs_max_radps": 1.5707963267948966,
+      "angular_acceleration_max_radps2": 6.283185307179586,
+      "u_acceleration_abs_max_mps2": 2.25,
+      "w_acceleration_abs_max_mps2": 2.25,
+      "q_angular_acceleration_abs_radps2": 3.141592653589793,
+      "r_angular_acceleration_abs_radps2": 6.283185307179586,
+      "v_fixed_mps": 0.0,
+      "p_fixed_radps": 0.0
+    },
+    "('friendly', 'air')": {
+      "u_max_mps": 30.0,
+      "w_abs_max_mps": 6.0,
+      "linear_acceleration_max_mps2": 2.25,
+      "q_abs_max_radps": 2.0943951023931953,
+      "r_abs_max_radps": 3.141592653589793,
+      "angular_acceleration_max_radps2": 12.566370614359172,
+      "u_acceleration_abs_max_mps2": 2.25,
+      "w_acceleration_abs_max_mps2": 2.25,
+      "q_angular_acceleration_abs_radps2": 6.283185307179586,
+      "r_angular_acceleration_abs_radps2": 12.566370614359172,
+      "v_fixed_mps": 0.0,
+      "p_fixed_radps": 0.0
+    },
+    "('enemy', 'underwater')": {
+      "u_max_mps": 10.0,
+      "w_abs_max_mps": 2.0,
+      "linear_acceleration_max_mps2": 1.125,
+      "q_abs_max_radps": 0.5235987755982988,
+      "r_abs_max_radps": 0.7853981633974483,
+      "angular_acceleration_max_radps2": 3.141592653589793,
+      "u_acceleration_abs_max_mps2": 1.125,
+      "w_acceleration_abs_max_mps2": 1.125,
+      "q_angular_acceleration_abs_radps2": 1.5707963267948966,
+      "r_angular_acceleration_abs_radps2": 3.141592653589793,
+      "v_fixed_mps": 0.0,
+      "p_fixed_radps": 0.0
+    },
+    "('friendly', 'underwater')": {
+      "u_max_mps": 15.0,
+      "w_abs_max_mps": 3.0,
+      "linear_acceleration_max_mps2": 1.125,
+      "q_abs_max_radps": 1.0471975511965976,
+      "r_abs_max_radps": 1.5707963267948966,
+      "angular_acceleration_max_radps2": 6.283185307179586,
+      "u_acceleration_abs_max_mps2": 1.125,
+      "w_acceleration_abs_max_mps2": 1.125,
+      "q_angular_acceleration_abs_radps2": 3.141592653589793,
+      "r_angular_acceleration_abs_radps2": 6.283185307179586,
+      "v_fixed_mps": 0.0,
+      "p_fixed_radps": 0.0
+    }
+  },
+  "boundary": "isolated real pair; fixed already-handed-off striker; no full multi-agent handoff validation",
+  "result": {
+    "diagnostics": [],
+    "end_time_s": 121.7,
+    "exited_friendlies": [
+      "FUAV-G2-ST1"
+    ],
+    "remaining_targets": [],
+    "t_all_s": 121.7,
+    "termination": "success"
+  }
+}
