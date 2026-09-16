@@ -75,7 +75,7 @@ def add_group_controls(
     )
 
     selector = (
-        '<label for="unit-select">参数／P-Q 单位</label>'
+        '<label for="unit-select">P/Q 显示单位</label>'
         '<select id="unit-select" aria-label="选择我方无人机">'
         '<option value="FUAV-G2-SC" selected>FUAV-G2-SC · 侦察兵</option>'
         '<option value="FUAV-G2-ST1">FUAV-G2-ST1 · 打击兵</option>'
@@ -240,7 +240,7 @@ def add_group_controls(
         html = _replace_once(
             html,
             "const visibleSeries = allSeries.filter(series => selectedKeys.has(String(series.key)));",
-            "const visibleSeries = allSeries.filter(series => selectedKeys.has(String(series.key)) && String(series.unit_id||\"\")===groupSelectedFriendlyId());",
+            "const visibleSeries = allSeries.filter(series => selectedKeys.has(String(series.key)) && String(series.unit_id||\"\")===motionSelectedUnitId());",
             "motion-series-unit-filter",
         )
     path.write_text(html, encoding="utf-8")
@@ -380,16 +380,17 @@ def build_q_replay(
 
 
 def filter_motion_chart_to_selected_unit(html_path: Path) -> Path:
-    """让参数图只绘制下拉框当前选择的我方无人机。"""
+    """让参数图使用自己的敌我单位选择器，不与 P/Q 选择器联动。"""
 
     path = Path(html_path)
     html = path.read_text(encoding="utf-8")
-    html = _replace_once(
-        html,
-        "const visibleSeries = allSeries.filter(series => selectedKeys.has(String(series.key)));",
-        "const visibleSeries = allSeries.filter(series => selectedKeys.has(String(series.key)) && String(series.unit_id||\"\")===groupSelectedFriendlyId());",
-        "motion-series-unit-filter",
-    )
+    if "const visibleSeries = motionVisibleSeries(selectedKeys);" not in html:
+        html = _replace_once(
+            html,
+            "const visibleSeries = allSeries.filter(series => selectedKeys.has(String(series.key)));",
+            "const visibleSeries = allSeries.filter(series => selectedKeys.has(String(series.key)) && String(series.unit_id||\"\")===motionSelectedUnitId());",
+            "motion-series-unit-filter",
+        )
     path.write_text(html, encoding="utf-8")
     return path
 

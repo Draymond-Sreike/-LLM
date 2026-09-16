@@ -82,6 +82,17 @@ def _truth_with_position(truth: state_dynamics.TruthState, position: np.ndarray)
     raise AssertionError(f"{truth.unit_id} has no supported vehicle state")
 
 
+def _assign_group_to_target(engine: object, module: object, target_id: str) -> None:
+    engine.assignment_state = module.coordination.AssignmentState(
+        group_targets={module.GROUP_ID: target_id},
+        striker_groups={
+            striker_id: module.GROUP_ID for striker_id in module.STRIKER_IDS
+        },
+        handed_off_targets=frozenset(),
+        primary_strikers={},
+    )
+
+
 def _json_script(html: str, script_id: str) -> object:
     match = re.search(
         rf'<script id="{re.escape(script_id)}"[^>]*>(.*?)</script>',
@@ -123,7 +134,7 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
         self.assertEqual(module.INITIAL_TARGET_POSITIONS["EUAV-T2"], (2700.0, 2600.0, 220.0))
         config = module.build_group_config(duration_s=0.1)
         self.assertTrue({"EUAV-T1", "EUAV-T2"}.issubset({unit.unit_id for unit in config.enemy_targets}))
-        self.assertEqual(config.collision_distance_m, 1.0)
+        self.assertEqual(config.collision_distance_m, 5.0)
         self.assertEqual(module.group_assignment().group_targets, {"FUAV-G2": "EUAV-T1"})
         self.assertTrue(hasattr(module, "reassign_after_target_exit"))
 
@@ -396,7 +407,7 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                 )
             )
 
-    def test_both_targets_use_predictive_escape_and_isolated_corner_state(self) -> None:
+    def test_only_assigned_target_uses_predictive_and_corner_escape(self) -> None:
         module = _target_module()
         with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
             engine = module.SingleGroupTwoTargetEngine(
@@ -436,16 +447,30 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                 getattr(engine, "enemy_escape_call_counts", None),
                 {target_id: 1 for target_id in module.TARGET_IDS},
             )
-            self.assertTrue(all(
-                record["predictive_flag_reads"] > 0
-                and record["predictive_config_type"] == "_PredictiveEnemyEscapeConfig"
-                and record["predictive_flag_values"]
-                and all(bool(value) for value in record["predictive_flag_values"])
+            escape_by_target = {
+                record["target_id"]: record
                 for record in getattr(engine, "enemy_escape_call_records", ())
-            ))
+            }
+            assigned_record = escape_by_target["EUAV-T1"]
+            self.assertGreater(assigned_record["predictive_flag_reads"], 0)
+            self.assertEqual(
+                assigned_record["predictive_config_type"],
+                "_PredictiveEnemyEscapeConfig",
+            )
+            self.assertTrue(assigned_record["predictive_flag_values"])
+            self.assertTrue(
+                all(bool(value) for value in assigned_record["predictive_flag_values"])
+            )
+            unassigned_record = escape_by_target["EUAV-T2"]
+            self.assertEqual(
+                unassigned_record["escape_mode"],
+                "unassigned_inner_patrol",
+            )
+            self.assertEqual(unassigned_record["selected_threat_ids"], [])
+            self.assertEqual(unassigned_record["predictive_flag_reads"], 0)
             self.assertEqual(
                 getattr(engine, "enemy_corner_escape_call_counts", None),
-                {target_id: 1 for target_id in module.TARGET_IDS},
+                {"EUAV-T1": 1, "EUAV-T2": 0},
             )
             self.assertIsNot(
                 getattr(engine, "enemy_corner_escape_controllers", {}).get(module.TARGET_IDS[0]),
@@ -456,10 +481,10 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                 for record in getattr(engine, "enemy_corner_escape_call_records", ())
             }
             self.assertEqual(corner_by_target.get("EUAV-T1", {}).get("corner_sides"), (-1, -1))
-            self.assertEqual(corner_by_target.get("EUAV-T2", {}).get("corner_sides"), (1, 1))
+            self.assertNotIn("EUAV-T2", corner_by_target)
             self.assertTrue(corner_by_target and all(record["active"] for record in corner_by_target.values()))
 
-    def test_predictive_escape_inner_command_is_recorded_for_each_target(self) -> None:
+    def test_predictive_escape_inner_command_is_recorded_only_for_assigned_target(self) -> None:
         module = _target_module()
         with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
             engine = module.SingleGroupTwoTargetEngine(
@@ -487,7 +512,7 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
             records = getattr(engine, "predictive_enemy_escape_call_records", ())
             self.assertEqual(
                 {record["target_id"] for record in records},
-                set(module.TARGET_IDS),
+                {"EUAV-T1"},
             )
             self.assertTrue(all(record["called"] for record in records))
             self.assertTrue(
@@ -496,6 +521,1116 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                     for record in records
                 )
             )
+
+    def test_unassigned_target_beyond_1000m_uses_inner_patrol(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            states = dict(engine.world_state.states)
+            positions = {
+                "EUAV-T1": np.array([1800.0, 1500.0, 100.0]),
+                "EUAV-T2": np.array([2500.0, 500.0, 100.0]),
+                "FUAV-G2-ST1": np.array([300.0, 300.0, 100.0]),
+                "FUAV-G2-ST2": np.array([350.0, 300.0, 100.0]),
+                "FUAV-G2-ST3": np.array([400.0, 300.0, 100.0]),
+                "FUAV-G2-SC": np.array([350.0, 350.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            commands = engine._guidance_dynamics()
+
+            t2_record = next(
+                record
+                for record in engine.enemy_escape_call_records
+                if record["target_id"] == "EUAV-T2"
+            )
+            self.assertEqual(t2_record.get("escape_mode"), "unassigned_inner_patrol")
+            self.assertEqual(t2_record.get("local_threat_ids"), [])
+            self.assertEqual(t2_record.get("selected_threat_ids"), [])
+            self.assertEqual(engine.predictive_enemy_escape_call_counts["EUAV-T2"], 0)
+            patrol_direction = np.asarray(
+                commands["EUAV-T2"].desired_world_direction, dtype=float
+            )
+            toward_map_center = np.array([1500.0, 1500.0, 100.0]) - positions["EUAV-T2"]
+            self.assertGreater(float(np.dot(patrol_direction, toward_map_center)), 0.0)
+
+    def test_unassigned_target_inside_1000m_keeps_patrol_and_bypasses_escape_layers(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            states = dict(engine.world_state.states)
+            positions = {
+                "EUAV-T1": np.array([2200.0, 500.0, 100.0]),
+                "EUAV-T2": np.array([2000.0, 2000.0, 100.0]),
+                "FUAV-G2-ST1": np.array([1001.0, 2000.0, 100.0]),
+                "FUAV-G2-ST2": np.array([300.0, 300.0, 100.0]),
+                "FUAV-G2-ST3": np.array([400.0, 300.0, 100.0]),
+                "FUAV-G2-SC": np.array([350.0, 350.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            target = states["EUAV-T2"]
+            threat = states["FUAV-G2-ST1"]
+            fallback = state_dynamics.GuidanceCommand((0.0, 1.0, 0.0), 0.8)
+            engine.escape_maneuver_hold_controllers["EUAV-T2"].update(
+                target,
+                threat,
+                fallback,
+                engine.config,
+                time_s=0.0,
+                active=True,
+            )
+            engine.escape_heading_lock_controllers["EUAV-T2"].update(
+                target,
+                threat,
+                fallback,
+                engine.config,
+                active=True,
+            )
+            engine.single_boundary_recovery_controllers["EUAV-T2"].update(
+                _truth_with_position(target, np.array([2000.0, 2950.0, 100.0])),
+                fallback,
+                engine.config,
+            )
+
+            raw_patrol = module._unassigned_inner_patrol_intent(
+                target,
+                engine.config,
+            )
+            expected_safe = planning.apply_environment_safety(
+                target,
+                raw_patrol,
+                engine.config,
+            )
+            with patch.object(
+                planning,
+                "apply_environment_safety",
+                wraps=planning.apply_environment_safety,
+            ) as safety:
+                commands = engine._guidance_dynamics()
+
+            t2_record = next(
+                record
+                for record in engine.enemy_escape_call_records
+                if record["target_id"] == "EUAV-T2"
+            )
+            self.assertEqual(t2_record.get("escape_mode"), "unassigned_inner_patrol")
+            self.assertEqual(t2_record.get("local_threat_ids"), ["FUAV-G2-ST1"])
+            self.assertEqual(t2_record.get("selected_threat_ids"), [])
+            self.assertEqual(engine.predictive_enemy_escape_call_counts["EUAV-T2"], 0)
+            self.assertEqual(engine.enemy_corner_escape_call_counts["EUAV-T2"], 0)
+            self.assertFalse(t2_record.get("single_boundary_recovery_active"))
+            self.assertIsNone(t2_record.get("single_boundary_recovery_event"))
+            self.assertFalse(t2_record.get("escape_maneuver_hold_active"))
+            self.assertFalse(t2_record.get("escape_heading_lock_active"))
+            t2_safety_calls = [
+                call
+                for call in safety.call_args_list
+                if call.args and call.args[0].unit_id == "EUAV-T2"
+            ]
+            self.assertEqual(len(t2_safety_calls), 1)
+            np.testing.assert_allclose(
+                commands["EUAV-T2"].desired_world_direction,
+                expected_safe.desired_world_direction,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            self.assertAlmostEqual(
+                commands["EUAV-T2"].desired_speed_fraction,
+                expected_safe.desired_speed_fraction,
+                places=12,
+            )
+
+    def test_unassigned_target_distance_never_switches_patrol_into_escape(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            config = module.build_group_config(duration_s=0.1)
+            engine = module.SingleGroupTwoTargetEngine(
+                config, Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            states = dict(engine.world_state.states)
+            target = _truth_with_position(
+                states["EUAV-T2"], np.array([1500.0, 300.0, 100.0])
+            )
+            assert target.uav_state is not None
+            states["EUAV-T2"] = replace(
+                target,
+                uav_state=replace(
+                    target.uav_state,
+                    quaternion_wb=np.array([1.0, 0.0, 0.0, 0.0]),
+                    velocity_b_mps=np.array([12.0, 0.0, 0.0]),
+                ),
+            )
+            positions = {
+                "EUAV-T1": np.array([2400.0, 500.0, 100.0]),
+                "FUAV-G2-ST2": np.array([200.0, 200.0, 100.0]),
+                "FUAV-G2-ST3": np.array([300.0, 200.0, 100.0]),
+                "FUAV-G2-SC": np.array([250.0, 250.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            def t2_direction_at(threat_distance_m: float) -> np.ndarray:
+                current_states = dict(engine.world_state.states)
+                current_states["FUAV-G2-ST1"] = _truth_with_position(
+                    current_states["FUAV-G2-ST1"],
+                    np.array([1500.0, 300.0 + threat_distance_m, 100.0]),
+                )
+                engine.world_state = state_dynamics.WorldState(current_states)
+                command = engine._guidance_dynamics()["EUAV-T2"]
+                return np.asarray(command.desired_world_direction, dtype=float)
+
+            directions = [
+                t2_direction_at(distance_m)
+                for distance_m in (1200.0, 1100.0, 1050.0, 1000.0, 999.9, 100.0)
+            ]
+            for direction in directions[1:]:
+                np.testing.assert_allclose(
+                    direction,
+                    directions[0],
+                    rtol=0.0,
+                    atol=1e-12,
+                )
+            t2_records = [
+                record
+                for record in engine.enemy_escape_call_records
+                if record["target_id"] == "EUAV-T2"
+            ]
+            self.assertEqual(len(t2_records), len(directions))
+            self.assertTrue(
+                all(
+                    record["escape_mode"] == "unassigned_inner_patrol"
+                    and record["selected_threat_ids"] == []
+                    for record in t2_records
+                )
+            )
+            self.assertEqual(engine.predictive_enemy_escape_call_counts["EUAV-T2"], 0)
+
+    def test_escape_maneuver_hold_rejects_small_alternation_until_advantage_is_clear(self) -> None:
+        """候选轻微交替时保持原机动，明显增加远离威胁分量后才切换。"""
+
+        module = _target_module()
+        controller_type = getattr(module, "EscapeManeuverHoldController", None)
+        self.assertIsNotNone(
+            controller_type,
+            "双目标逃逸尚无逐目标短时机动保持控制器",
+        )
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            target = _truth_with_position(
+                engine.world_state.states["EUAV-T2"],
+                np.array([1500.0, 1500.0, 100.0]),
+            )
+            threat = _truth_with_position(
+                engine.world_state.states["FUAV-G2-ST1"],
+                np.array([1400.0, 1500.0, 100.0]),
+            )
+            controller = controller_type()
+            climb = state_dynamics.GuidanceCommand((0.8, 0.0, 0.6), 1.0)
+            descend = state_dynamics.GuidanceCommand((0.8, 0.0, -0.6), 1.0)
+            clearly_better = state_dynamics.GuidanceCommand((1.0, 0.0, 0.0), 1.0)
+
+            selected = controller.update(
+                target,
+                threat,
+                climb,
+                engine.config,
+                time_s=10.0,
+                active=True,
+            )
+            within_hold = controller.update(
+                target,
+                threat,
+                descend,
+                engine.config,
+                time_s=10.1,
+                active=True,
+            )
+            after_hold_without_advantage = controller.update(
+                target,
+                threat,
+                descend,
+                engine.config,
+                time_s=11.1,
+                active=True,
+            )
+            switched = controller.update(
+                target,
+                threat,
+                clearly_better,
+                engine.config,
+                time_s=11.2,
+                active=True,
+            )
+
+            self.assertEqual(selected.event, "selected")
+            np.testing.assert_allclose(
+                selected.command.desired_world_direction,
+                climb.desired_world_direction,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            self.assertTrue(within_hold.held)
+            self.assertTrue(after_hold_without_advantage.held)
+            np.testing.assert_allclose(
+                within_hold.command.desired_world_direction,
+                climb.desired_world_direction,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(
+                after_hold_without_advantage.command.desired_world_direction,
+                climb.desired_world_direction,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            self.assertFalse(switched.held)
+            self.assertEqual(switched.event, "advantage_switch")
+            np.testing.assert_allclose(
+                switched.command.desired_world_direction,
+                clearly_better.desired_world_direction,
+                rtol=0.0,
+                atol=1e-12,
+            )
+
+    def test_escape_maneuver_hold_yields_immediately_when_held_direction_is_unsafe(self) -> None:
+        """环境内向约束与原机动冲突时，不等待一秒便切换。"""
+
+        module = _target_module()
+        controller_type = getattr(module, "EscapeManeuverHoldController", None)
+        self.assertIsNotNone(controller_type)
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            target = _truth_with_position(
+                engine.world_state.states["EUAV-T2"],
+                np.array([1500.0, 1500.0, 295.0]),
+            )
+            threat = _truth_with_position(
+                engine.world_state.states["FUAV-G2-ST1"],
+                np.array([1400.0, 1500.0, 295.0]),
+            )
+            controller = controller_type()
+            climb = state_dynamics.GuidanceCommand((0.8, 0.0, 0.6), 1.0)
+            descend = state_dynamics.GuidanceCommand((0.8, 0.0, -0.6), 1.0)
+            controller.update(
+                target,
+                threat,
+                climb,
+                engine.config,
+                time_s=20.0,
+                active=True,
+            )
+
+            update = controller.update(
+                target,
+                threat,
+                descend,
+                engine.config,
+                time_s=20.1,
+                active=True,
+                required_directions=(np.array([0.0, 0.0, -1.0]),),
+            )
+
+            self.assertFalse(update.held)
+            self.assertEqual(update.event, "unsafe_switch")
+            self.assertLess(update.command.desired_world_direction[2], 0.0)
+
+    def test_engine_applies_per_target_maneuver_hold_before_heading_lock(self) -> None:
+        """双目标正式链路必须实际使用保持器，而不只是提供一个孤立类。"""
+
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            engine.assignment_state = module.coordination.AssignmentState(
+                group_targets={module.GROUP_ID: "EUAV-T2"},
+                striker_groups={
+                    unit_id: module.GROUP_ID for unit_id in module.STRIKER_IDS
+                },
+                handed_off_targets=frozenset(),
+                primary_strikers={},
+            )
+            states = dict(engine.world_state.states)
+            target = _truth_with_position(
+                states["EUAV-T2"], np.array([500.0, 1500.0, 100.0])
+            )
+            assert target.uav_state is not None
+            states["EUAV-T2"] = replace(
+                target,
+                uav_state=replace(
+                    target.uav_state,
+                    quaternion_wb=np.array([1.0, 0.0, 0.0, 0.0]),
+                    velocity_b_mps=np.array([12.0, 0.0, 0.0]),
+                ),
+            )
+            positions = {
+                "EUAV-T1": np.array([2700.0, 300.0, 100.0]),
+                "FUAV-G2-ST1": np.array([400.0, 1500.0, 100.0]),
+                "FUAV-G2-ST2": np.array([300.0, 300.0, 100.0]),
+                "FUAV-G2-ST3": np.array([400.0, 300.0, 100.0]),
+                "FUAV-G2-SC": np.array([350.0, 350.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            commands = iter(
+                (
+                    state_dynamics.GuidanceCommand((0.8, 0.0, 0.6), 1.0),
+                    state_dynamics.GuidanceCommand((0.8, 0.0, -0.6), 1.0),
+                )
+            )
+
+            def alternating_escape(*args, **kwargs):
+                del args, kwargs
+                return next(commands)
+
+            with patch.object(planning, "enemy_escape_intent", alternating_escape):
+                engine.simulation_time_s = 10.0
+                engine._guidance_dynamics()
+                engine.simulation_time_s = 10.1
+                engine._guidance_dynamics()
+
+            t2_records = [
+                record
+                for record in engine.enemy_escape_call_records
+                if record["target_id"] == "EUAV-T2"
+            ]
+            self.assertEqual(len(t2_records), 2)
+            first, second = t2_records
+            self.assertEqual(first.get("escape_maneuver_hold_event"), "selected")
+            self.assertFalse(first.get("escape_maneuver_hold_held"))
+            self.assertTrue(second.get("escape_maneuver_hold_held"))
+            np.testing.assert_allclose(
+                second.get("escape_maneuver_hold_direction_w"),
+                np.array([0.8, 0.0, 0.6]),
+                rtol=0.0,
+                atol=1e-12,
+            )
+            metrics = module._group_metrics(engine)
+            self.assertIn("escape_maneuver_hold_held_steps_by_target", metrics)
+            self.assertEqual(
+                metrics["escape_maneuver_hold_held_steps_by_target"]["EUAV-T2"],
+                1,
+            )
+            self.assertEqual(metrics["escape_maneuver_minimum_hold_s"], 1.0)
+            self.assertEqual(
+                metrics["escape_maneuver_switch_advantage_threshold"],
+                0.10,
+            )
+            self.assertEqual(
+                [event["event"] for event in metrics["escape_maneuver_hold_events"]],
+                ["selected"],
+            )
+
+    def test_close_escape_stays_out_of_locked_entry_heading_rear_hemisphere(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            _assign_group_to_target(engine, module, "EUAV-T2")
+            states = dict(engine.world_state.states)
+            target_position = np.array([1500.0, 300.0, 100.0])
+            target = _truth_with_position(states["EUAV-T2"], target_position)
+            assert target.uav_state is not None
+            target = replace(
+                target,
+                uav_state=replace(
+                    target.uav_state,
+                    quaternion_wb=np.array([0.0, 0.0, 0.0, 1.0]),
+                    velocity_b_mps=np.array([12.0, 0.0, 0.0]),
+                ),
+            )
+            entry_forward = np.array([-1.0, 0.0, 0.0])
+            common_positions = {
+                "EUAV-T1": np.array([2400.0, 500.0, 100.0]),
+                "FUAV-G2-ST2": np.array([200.0, 200.0, 100.0]),
+                "FUAV-G2-ST3": np.array([300.0, 200.0, 100.0]),
+                "FUAV-G2-SC": np.array([250.0, 250.0, 100.0]),
+            }
+            states["EUAV-T2"] = target
+            for unit_id, position in common_positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+
+            states["FUAV-G2-ST1"] = _truth_with_position(
+                states["FUAV-G2-ST1"], np.array([401.0, 300.0, 100.0])
+            )
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+            engine._guidance_dynamics()
+
+            states = dict(engine.world_state.states)
+            states["FUAV-G2-ST1"] = _truth_with_position(
+                states["FUAV-G2-ST1"], np.array([500.0, 300.0, 100.0])
+            )
+            engine.world_state = state_dynamics.WorldState(states)
+            command = engine._guidance_dynamics()["EUAV-T2"]
+
+            direction = np.asarray(command.desired_world_direction, dtype=float)
+            direction /= np.linalg.norm(direction)
+            away_from_threat = np.array([1.0, 0.0, 0.0])
+            self.assertGreaterEqual(float(np.dot(direction, entry_forward)), -1e-9)
+            self.assertGreaterEqual(float(np.dot(direction, away_from_threat)), -1e-9)
+
+    def test_single_boundary_safety_is_final_after_heading_lock_shapes_escape_intent(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            _assign_group_to_target(engine, module, "EUAV-T2")
+            states = dict(engine.world_state.states)
+            target_position = np.array([2161.91, 2800.56, 100.0])
+            threat_position = np.array([2500.0, 2900.0, 100.0])
+            entry_heading = np.array(
+                [-0.9252389125669092, 0.3793849689589762, 0.0]
+            )
+            entry_yaw = float(np.arctan2(entry_heading[1], entry_heading[0]))
+            target = _truth_with_position(states["EUAV-T2"], target_position)
+            assert target.uav_state is not None
+            states["EUAV-T2"] = replace(
+                target,
+                uav_state=replace(
+                    target.uav_state,
+                    quaternion_wb=np.array(
+                        [
+                            np.cos(0.5 * entry_yaw),
+                            0.0,
+                            0.0,
+                            np.sin(0.5 * entry_yaw),
+                        ]
+                    ),
+                    velocity_b_mps=np.array([12.0, 0.0, 0.0]),
+                ),
+            )
+            positions = {
+                "EUAV-T1": np.array([2400.0, 500.0, 100.0]),
+                "FUAV-G2-ST1": np.array([300.0, 300.0, 100.0]),
+                "FUAV-G2-ST2": threat_position,
+                "FUAV-G2-ST3": np.array([400.0, 300.0, 100.0]),
+                "FUAV-G2-SC": np.array([350.0, 350.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            command = engine._guidance_dynamics()["EUAV-T2"]
+            final_direction = np.asarray(command.desired_world_direction, dtype=float)
+            away_direction = target_position - threat_position
+            away_direction /= np.linalg.norm(away_direction)
+            escape_record = engine.enemy_escape_call_records[-1]
+            intent_direction = np.asarray(
+                escape_record["command_direction_w"], dtype=float
+            )
+            intent_direction /= np.linalg.norm(intent_direction)
+            expected_safe = planning.apply_environment_safety(
+                states["EUAV-T2"],
+                state_dynamics.GuidanceCommand(
+                    tuple(escape_record["command_direction_w"]),
+                    float(escape_record["command_speed_fraction"]),
+                ),
+                engine.config,
+            )
+
+            self.assertLess(
+                intent_direction[1],
+                0.0,
+                msg=(
+                    f"intent_direction={intent_direction!r}, "
+                    f"escape_record={escape_record!r}"
+                ),
+            )
+            self.assertGreaterEqual(
+                float(np.dot(intent_direction, entry_heading)), -1e-9
+            )
+            self.assertGreaterEqual(
+                float(np.dot(intent_direction, away_direction)), -1e-9
+            )
+            np.testing.assert_allclose(
+                final_direction,
+                expected_safe.desired_world_direction,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            self.assertIn(
+                "map_boundary:y_high",
+                escape_record.get("escape_heading_lock_safety_sources", []),
+            )
+
+    def test_heading_lock_yields_to_upper_map_boundary_when_constraints_conflict(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            _assign_group_to_target(engine, module, "EUAV-T2")
+
+            entry_heading = np.array(
+                [-0.9252389125669092, 0.3793849689589762, 0.0]
+            )
+            entry_yaw = float(np.arctan2(entry_heading[1], entry_heading[0]))
+            entry_target = _truth_with_position(
+                engine.world_state.states["EUAV-T2"],
+                np.array([2121.0347386599356, 2642.5100477440756, 220.0]),
+            )
+            entry_threat = _truth_with_position(
+                engine.world_state.states["FUAV-G2-ST2"],
+                np.array([1459.3174222098155, 1765.6123916795145, 184.56900385276856]),
+            )
+            assert entry_target.uav_state is not None
+            entry_target = replace(
+                entry_target,
+                uav_state=replace(
+                    entry_target.uav_state,
+                    quaternion_wb=np.array(
+                        [
+                            np.cos(0.5 * entry_yaw),
+                            0.0,
+                            0.0,
+                            np.sin(0.5 * entry_yaw),
+                        ]
+                    ),
+                    velocity_b_mps=np.array([11.960646359208147, 0.0, 0.0]),
+                ),
+            )
+            engine.escape_heading_lock_controllers["EUAV-T2"].update(
+                entry_target,
+                entry_threat,
+                state_dynamics.GuidanceCommand(tuple(entry_heading), 1.0),
+                engine.config,
+                active=True,
+            )
+
+            states = dict(engine.world_state.states)
+            target_position = np.array(
+                [2132.202039798622, 2815.1026647973035, 299.7324592330084]
+            )
+            target_velocity = np.array(
+                [-3.4949617276410274, 0.00013605472074963232, 5.928561920927458]
+            )
+            target_yaw = float(np.arctan2(target_velocity[1], target_velocity[0]))
+            target = _truth_with_position(states["EUAV-T2"], target_position)
+            assert target.uav_state is not None
+            states["EUAV-T2"] = replace(
+                target,
+                uav_state=replace(
+                    target.uav_state,
+                    quaternion_wb=np.array(
+                        [
+                            np.cos(0.5 * target_yaw),
+                            0.0,
+                            0.0,
+                            np.sin(0.5 * target_yaw),
+                        ]
+                    ),
+                    velocity_b_mps=np.array(
+                        [
+                            float(np.linalg.norm(target_velocity[:2])),
+                            0.0,
+                            target_velocity[2],
+                        ]
+                    ),
+                ),
+            )
+            positions = {
+                "EUAV-T1": np.array([2400.0, 500.0, 100.0]),
+                "FUAV-G2-ST1": np.array(
+                    [2015.767552121697, 2072.2372251691695, 186.2218709226232]
+                ),
+                "FUAV-G2-ST2": np.array(
+                    [1975.767552121697, 2132.23722516917, 186.2218709226232]
+                ),
+                "FUAV-G2-ST3": np.array(
+                    [2040.649997510899, 2021.4178774758013, 186.22111316386741]
+                ),
+                "FUAV-G2-SC": np.array([2000.0, 2050.0, 186.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            final_command = engine._guidance_dynamics()["EUAV-T2"]
+            final_direction = np.asarray(
+                final_command.desired_world_direction, dtype=float
+            )
+            escape_record = engine.enemy_escape_call_records[-1]
+            pre_safety = state_dynamics.GuidanceCommand(
+                tuple(escape_record["command_direction_w"]),
+                float(escape_record["command_speed_fraction"]),
+            )
+            safe_command = planning.apply_environment_safety(
+                states["EUAV-T2"], pre_safety, engine.config
+            )
+            safe_direction = np.asarray(
+                safe_command.desired_world_direction, dtype=float
+            )
+
+            self.assertLess(safe_direction[2], 0.0)
+            self.assertTrue(
+                escape_record.get("escape_heading_lock_safety_override")
+            )
+            metrics = module._group_metrics(engine)
+            self.assertEqual(
+                metrics["escape_heading_lock_safety_override_count_by_target"],
+                {"EUAV-T1": 0, "EUAV-T2": 1},
+            )
+            self.assertEqual(
+                metrics["escape_heading_lock_safety_override_events"][0]["target_id"],
+                "EUAV-T2",
+            )
+            self.assertLessEqual(
+                final_direction[2],
+                1e-9,
+                msg=(
+                    f"safe_direction={safe_direction!r}, "
+                    f"final_direction={final_direction!r}, "
+                    f"escape_record={escape_record!r}"
+                ),
+            )
+
+    def test_runtime_scope_keeps_predictive_cylinder_safety_for_cyl6_160s_state(self) -> None:
+        """真实运行作用域不得关闭侦察兵的高速圆柱预测保护。"""
+
+        module = _target_module()
+        config = module.build_group_config(duration_s=0.1)
+        scout = SimpleNamespace(
+            unit_id="FUAV-G2-SC",
+            side="friendly",
+            platform="uav",
+            medium="air",
+            position_m=np.array(
+                [2646.9075589570793, 2039.4301884716137, 173.07661151072082]
+            ),
+            velocity_mps=np.array(
+                [0.28379986844055705, -29.17576716213622, 6.927236691281082]
+            ),
+        )
+        command = state_dynamics.GuidanceCommand(
+            (
+                0.007863861343036365,
+                -0.9744624864231286,
+                0.22441261604203855,
+            ),
+            1.0,
+        )
+
+        with module.group_runtime_scopes():
+            safe_command = planning.apply_environment_safety(
+                scout,
+                command,
+                config,
+            )
+
+        self.assertAlmostEqual(
+            safe_command.desired_speed_fraction,
+            0.8429951970776277,
+            places=12,
+        )
+        cylinder_outward = np.array(
+            [146.9075589570793, 239.4301884716137, 0.0],
+            dtype=float,
+        )
+        self.assertGreater(
+            float(
+                np.dot(
+                    np.asarray(safe_command.desired_world_direction, dtype=float),
+                    cylinder_outward,
+                )
+            ),
+            0.0,
+        )
+
+    def test_cyl7_safety_command_reaches_dynamics_without_post_safety_heading_rewrite(self) -> None:
+        """CYL-7 的统一安全输出不能再被近距航向锁改写。"""
+
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            _assign_group_to_target(engine, module, "EUAV-T2")
+            engine.enemy_corner_escape_enabled = False
+
+            cyl7 = next(
+                obstacle
+                for obstacle in engine.config.obstacles
+                if obstacle.obstacle_id == "CYL-7"
+            )
+            cylinder_center_xy = np.asarray(cyl7.center_xy_m, dtype=float)
+            target_position = np.array(
+                [1550.217648923109, 2181.5387322790193, 120.4054752175906]
+            )
+            target_velocity = np.array(
+                [-5.446994365550574, -12.931904902405254, 3.397552197976099]
+            )
+            outward_xy = target_position[:2] - cylinder_center_xy
+            horizontal_distance = float(np.linalg.norm(outward_xy))
+            self.assertGreater(horizontal_distance, float(cyl7.radius_m))
+            self.assertLess(
+                horizontal_distance - float(cyl7.radius_m),
+                float(engine.config.repulsion_range_m),
+            )
+            outward_direction = np.array(
+                [outward_xy[0] / horizontal_distance, outward_xy[1] / horizontal_distance, 0.0]
+            )
+            locked_entry_heading = -outward_direction
+
+            states = dict(engine.world_state.states)
+            target = _truth_with_position(states["EUAV-T2"], target_position)
+            assert target.uav_state is not None
+            target_yaw = float(np.arctan2(target_velocity[1], target_velocity[0]))
+            target = replace(
+                target,
+                uav_state=replace(
+                    target.uav_state,
+                    quaternion_wb=np.array(
+                        [
+                            np.cos(0.5 * target_yaw),
+                            0.0,
+                            0.0,
+                            np.sin(0.5 * target_yaw),
+                        ]
+                    ),
+                    velocity_b_mps=np.array(
+                        [float(np.linalg.norm(target_velocity[:2])), 0.0, target_velocity[2]]
+                    ),
+                ),
+            )
+            threat_position = target_position - 500.0 * locked_entry_heading
+            threat = _truth_with_position(states["FUAV-G2-ST1"], threat_position)
+            states["EUAV-T2"] = target
+            states["EUAV-T1"] = _truth_with_position(
+                states["EUAV-T1"], np.array([2600.0, 500.0, 100.0])
+            )
+            states["FUAV-G2-ST1"] = threat
+            states["FUAV-G2-ST2"] = _truth_with_position(
+                states["FUAV-G2-ST2"], np.array([300.0, 300.0, 100.0])
+            )
+            states["FUAV-G2-ST3"] = _truth_with_position(
+                states["FUAV-G2-ST3"], np.array([400.0, 300.0, 100.0])
+            )
+            states["FUAV-G2-SC"] = _truth_with_position(
+                states["FUAV-G2-SC"], np.array([350.0, 350.0, 100.0])
+            )
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            engine.escape_heading_lock_controllers["EUAV-T2"].update(
+                target,
+                threat,
+                state_dynamics.GuidanceCommand(tuple(locked_entry_heading), 1.0),
+                engine.config,
+                active=True,
+            )
+            raw_escape = state_dynamics.GuidanceCommand(
+                tuple(locked_entry_heading), 1.0
+            )
+            with patch.object(planning, "enemy_escape_intent", return_value=raw_escape):
+                final_command = engine._guidance_dynamics()["EUAV-T2"]
+
+            escape_record = engine.enemy_escape_call_records[-1]
+            pre_safety = state_dynamics.GuidanceCommand(
+                tuple(escape_record["command_direction_w"]),
+                float(escape_record["command_speed_fraction"]),
+            )
+            expected_safe = planning.apply_environment_safety(
+                target, pre_safety, engine.config
+            )
+            expected_direction = np.asarray(
+                expected_safe.desired_world_direction, dtype=float
+            )
+            final_direction = np.asarray(
+                final_command.desired_world_direction, dtype=float
+            )
+
+            self.assertGreater(
+                float(np.dot(expected_direction, outward_direction)),
+                0.0,
+                msg=f"CYL-7 fixture did not activate outward safety: {expected_direction!r}",
+            )
+            np.testing.assert_allclose(
+                final_direction,
+                expected_direction,
+                rtol=0.0,
+                atol=1e-12,
+                err_msg=(
+                    "the final command was rewritten after the single environment "
+                    "safety layer"
+                ),
+            )
+            self.assertAlmostEqual(
+                final_command.desired_speed_fraction,
+                expected_safe.desired_speed_fraction,
+                places=12,
+            )
+            self.assertTrue(
+                escape_record.get("escape_heading_lock_safety_override")
+            )
+            self.assertIn(
+                "cylinder:CYL-7",
+                escape_record.get("escape_heading_lock_safety_sources", []),
+            )
+            expected_reanchored_heading = (
+                expected_direction / float(np.linalg.norm(expected_direction))
+            )
+            np.testing.assert_allclose(
+                escape_record.get("escape_heading_lock_reanchored_heading_w"),
+                expected_reanchored_heading,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            next_update = engine.escape_heading_lock_controllers[
+                "EUAV-T2"
+            ].update(
+                target,
+                threat,
+                raw_escape,
+                engine.config,
+                active=True,
+            )
+            np.testing.assert_allclose(
+                next_update.entry_forward_w,
+                expected_reanchored_heading,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            metrics = module._group_metrics(engine)
+            self.assertIn(
+                "cylinder:CYL-7",
+                metrics["escape_heading_lock_safety_override_events"][0][
+                    "safety_sources"
+                ],
+            )
+
+    def test_heading_lock_protects_upper_boundary_before_safe_command_turns_inward(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            target = _truth_with_position(
+                engine.world_state.states["EUAV-T2"],
+                np.array([1500.0, 1500.0, 295.0]),
+            )
+            still_outward_safe_command = state_dynamics.GuidanceCommand(
+                (1.0, 0.0, 0.2),
+                0.5,
+            )
+
+            required = module._active_environment_boundary_directions(
+                target,
+                still_outward_safe_command,
+                engine.config,
+            )
+
+            self.assertTrue(
+                any(
+                    np.allclose(
+                        direction,
+                        np.array([0.0, 0.0, -1.0]),
+                        rtol=0.0,
+                        atol=1e-12,
+                    )
+                    for direction in required
+                ),
+                msg=f"active boundary directions={required!r}",
+            )
+
+    def test_single_boundary_recovery_holds_inward_through_breakout_until_release(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            controller = module.SingleBoundaryRecoveryController()
+            fallback = state_dynamics.GuidanceCommand((0.0, 1.0, 0.0), 0.8)
+            target = engine.world_state.states["EUAV-T2"]
+
+            entered = controller.update(
+                _truth_with_position(target, np.array([1500.0, 2950.0, 100.0])),
+                fallback,
+                engine.config,
+            )
+            self.assertTrue(entered.active)
+            self.assertEqual(entered.event, "entered")
+            self.assertEqual((entered.boundary_axis, entered.boundary_side), (1, 1))
+            self.assertLess(entered.command.desired_world_direction[1], 0.0)
+            self.assertEqual(entered.command.desired_speed_fraction, 0.8)
+
+            held = controller.update(
+                _truth_with_position(target, np.array([1500.0, 2700.0, 100.0])),
+                fallback,
+                engine.config,
+            )
+            self.assertTrue(held.active)
+            self.assertIsNone(held.event)
+            self.assertLess(held.command.desired_world_direction[1], 0.0)
+
+            breakout_started = controller.update(
+                _truth_with_position(target, np.array([1500.0, 2640.0, 100.0])),
+                fallback,
+                engine.config,
+            )
+            self.assertTrue(breakout_started.active)
+            self.assertEqual(breakout_started.event, "breakout_started")
+            self.assertEqual(
+                (breakout_started.boundary_axis, breakout_started.boundary_side),
+                (1, 1),
+            )
+            self.assertLess(breakout_started.command.desired_world_direction[1], 0.0)
+
+            breakout_held = controller.update(
+                _truth_with_position(target, np.array([1500.0, 2550.0, 100.0])),
+                fallback,
+                engine.config,
+            )
+            self.assertTrue(breakout_held.active)
+            self.assertIsNone(breakout_held.event)
+            self.assertLess(breakout_held.command.desired_world_direction[1], 0.0)
+
+            released = controller.update(
+                _truth_with_position(target, np.array([1500.0, 2490.0, 100.0])),
+                fallback,
+                engine.config,
+            )
+            self.assertFalse(released.active)
+            self.assertEqual(released.event, "exited")
+            self.assertEqual(released.command, fallback)
+
+    def test_engine_applies_single_boundary_recovery_to_assigned_target(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            states = dict(engine.world_state.states)
+            positions = {
+                "EUAV-T1": np.array([1500.0, 2950.0, 100.0]),
+                "EUAV-T2": np.array([2500.0, 500.0, 100.0]),
+                "FUAV-G2-ST1": np.array([1500.0, 2450.0, 100.0]),
+                "FUAV-G2-ST2": np.array([300.0, 300.0, 100.0]),
+                "FUAV-G2-ST3": np.array([400.0, 300.0, 100.0]),
+                "FUAV-G2-SC": np.array([350.0, 350.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            def outward_escape(*args, **kwargs):
+                del args, kwargs
+                return state_dynamics.GuidanceCommand((0.0, 1.0, 0.0), 0.8)
+
+            with patch.object(module.planning, "enemy_escape_intent", outward_escape):
+                commands = engine._guidance_dynamics()
+
+            t1_record = next(
+                record
+                for record in engine.enemy_escape_call_records
+                if record["target_id"] == "EUAV-T1"
+            )
+            self.assertTrue(t1_record.get("single_boundary_recovery_active"))
+            self.assertEqual(t1_record.get("single_boundary_recovery_event"), "entered")
+            self.assertEqual(
+                (
+                    t1_record.get("single_boundary_recovery_axis"),
+                    t1_record.get("single_boundary_recovery_side"),
+                ),
+                (1, 1),
+            )
+            self.assertLessEqual(
+                commands["EUAV-T1"].desired_world_direction[1],
+                1e-9,
+            )
+
+    def test_assigned_target_beyond_1000m_keeps_existing_predictive_escape(self) -> None:
+        module = _target_module()
+        with tempfile.TemporaryDirectory(dir=EXPERIMENT_ROOT) as temp_dir:
+            engine = module.SingleGroupTwoTargetEngine(
+                module.build_group_config(duration_s=0.1), Path(temp_dir)
+            )
+            engine._initialize_runtime()
+            states = dict(engine.world_state.states)
+            positions = {
+                "EUAV-T1": np.array([2500.0, 500.0, 100.0]),
+                "EUAV-T2": np.array([2300.0, 2300.0, 100.0]),
+                "FUAV-G2-ST1": np.array([300.0, 300.0, 100.0]),
+                "FUAV-G2-ST2": np.array([350.0, 300.0, 100.0]),
+                "FUAV-G2-ST3": np.array([400.0, 300.0, 100.0]),
+                "FUAV-G2-SC": np.array([350.0, 350.0, 100.0]),
+            }
+            for unit_id, position in positions.items():
+                states[unit_id] = _truth_with_position(states[unit_id], position)
+            engine.world_state = state_dynamics.WorldState(states)
+            engine._measure_targets()
+            engine._update_estimates()
+            engine._planning_snapshot = engine._build_planning_snapshot()
+
+            engine._guidance_dynamics()
+
+            t1_record = next(
+                record
+                for record in engine.enemy_escape_call_records
+                if record["target_id"] == "EUAV-T1"
+            )
+            self.assertEqual(t1_record.get("escape_mode"), "assigned_predictive_escape")
+            self.assertEqual(
+                t1_record.get("selected_threat_ids"),
+                list(module.STRIKER_IDS),
+            )
+            self.assertEqual(engine.predictive_enemy_escape_call_counts["EUAV-T1"], 1)
 
     def test_t2_planning_records_corrected_estimate_not_target_truth(self) -> None:
         module = _target_module()
@@ -633,6 +1768,33 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
                 )
             )
 
+    def test_five_metre_effective_strike_radius_accepts_inside_and_rejects_outside(self) -> None:
+        module = _target_module()
+        config = module.build_group_config(duration_s=0.1)
+        striker = _EventState(
+            "FUAV-G2-ST1", "friendly", "striker", True, np.array([0.0, 0.0, 0.0])
+        )
+
+        def collision_candidates(target_x_m: float) -> tuple[events.CollisionEvent, ...]:
+            target = _EventState(
+                "EUAV-T1",
+                "enemy",
+                "target",
+                True,
+                np.array([target_x_m, 0.0, 0.0]),
+            )
+            states = {striker.unit_id: striker, target.unit_id: target}
+            return events.collect_enemy_collisions(
+                states,
+                states,
+                0.0,
+                config.dt_s,
+                config.collision_distance_m,
+            )
+
+        self.assertEqual(len(collision_candidates(4.9)), 1)
+        self.assertEqual(collision_candidates(5.1), ())
+
     def test_one_primary_per_target_and_mutual_destruction_ignores_scout_contact(self) -> None:
         module = _target_module()
         previous = {
@@ -660,7 +1822,7 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
         self.assertFalse(updated.states["FUAV-G2-ST1"].alive)
         self.assertFalse(updated.states["EUAV-T1"].alive)
         self.assertTrue(updated.states["FUAV-G2-SC"].alive)
-        self.assertEqual(module.COLLISION_DISTANCE_M, 1.0)
+        self.assertEqual(module.COLLISION_DISTANCE_M, 5.0)
         self.assertEqual(module.PRIMARY_LIMIT_PER_TARGET, 1)
 
     def test_both_target_collisions_exit_distinct_strikers_and_ignore_scout_contact(self) -> None:
@@ -739,19 +1901,45 @@ class TwoTargetRunnerRedContractTests(unittest.TestCase):
             self.assertNotIn("both_use_current_enemy_escape", report["target_contract"])
             self.assertNotIn("both_use_corner_escape", report["target_contract"])
             self.assertNotIn("planning_source", report["target_contract"])
+            outer_escape_calls = metrics[
+                "predictive_enemy_escape_call_count_by_target"
+            ]
+            self.assertEqual(set(outer_escape_calls), set(module.TARGET_IDS))
+            self.assertTrue(
+                all(outer_escape_calls[target_id] > 0 for target_id in module.TARGET_IDS)
+            )
+            corner_escape_calls = metrics["corner_escape_call_count_by_target"]
+            self.assertEqual(set(corner_escape_calls), set(module.TARGET_IDS))
+            self.assertGreater(corner_escape_calls["EUAV-T1"], 0)
+            self.assertEqual(corner_escape_calls["EUAV-T2"], 0)
             for key in (
-                "predictive_enemy_escape_call_count_by_target",
                 "predictive_enemy_escape_flag_read_count_by_target",
-                "corner_escape_call_count_by_target",
                 "predictive_enemy_escape_inner_call_count_by_target",
                 "predictive_enemy_escape_returned_non_none_by_target",
                 "predictive_enemy_escape_selected_count_by_target",
             ):
-                self.assertEqual(
-                    set(metrics[key]),
-                    set(module.TARGET_IDS),
-                )
-                self.assertTrue(all(metrics[key][target_id] > 0 for target_id in module.TARGET_IDS))
+                self.assertEqual(set(metrics[key]), set(module.TARGET_IDS))
+                self.assertGreater(metrics[key]["EUAV-T1"], 0)
+                self.assertEqual(metrics[key]["EUAV-T2"], 0)
+            self.assertEqual(
+                metrics["enemy_escape_mode_count_by_target"]["EUAV-T1"],
+                {"assigned_predictive_escape": 1},
+            )
+            self.assertEqual(
+                metrics["enemy_escape_mode_count_by_target"]["EUAV-T2"],
+                {"unassigned_inner_patrol": 1},
+            )
+            self.assertEqual(
+                metrics["single_boundary_recovery_active_steps_by_target"],
+                {"EUAV-T1": 0, "EUAV-T2": 0},
+            )
+            self.assertEqual(metrics["single_boundary_recovery_events"], [])
+            self.assertEqual(metrics["single_boundary_recovery_entry_range_m"], 200.0)
+            self.assertEqual(
+                metrics["single_boundary_recovery_breakout_start_range_m"],
+                350.0,
+            )
+            self.assertEqual(metrics["single_boundary_recovery_release_range_m"], 500.0)
             controls = json.loads(
                 (output_dir / "two_target_controls.json").read_text(encoding="utf-8")
             )
@@ -1022,7 +2210,7 @@ console.log(JSON.stringify({initial, afterDrag, frameCount: payload.frames.lengt
             self.assertIn("reassignment_events", report["metrics"])
             self.assertIn("primary_history_by_target", report["metrics"])
             self.assertLessEqual(report["metrics"]["max_simultaneous_primary_count"], 1)
-            self.assertEqual(report["metrics"]["collision_contract"]["distance_m"], 1.0)
+            self.assertEqual(report["metrics"]["collision_contract"]["distance_m"], 5.0)
             self.assertEqual(report["metrics"]["measurement_stream_ids"], list(module.TARGET_IDS))
             self.assertEqual(report["metrics"]["estimator_stream_ids"], list(module.TARGET_IDS))
 
@@ -1033,6 +2221,8 @@ console.log(JSON.stringify({initial, afterDrag, frameCount: payload.frames.lengt
             self.assertIn('id="two-target-current-target"', html)
             self.assertIn('id="two-target-reassignment-time"', html)
             self.assertIn('id="task7-motion-series"', html)
+            self.assertIn('id="unit-select"', html)
+            self.assertIn('id="motion-unit-select"', html)
             self.assertIn('id="toggle-projection-point"', html)
             self.assertIn('id="toggle-lookahead-point"', html)
             for identifier in (
@@ -1054,6 +2244,45 @@ console.log(JSON.stringify({initial, afterDrag, frameCount: payload.frames.lengt
             motion_series = _json_script(html, "task7-motion-series")
             self.assertTrue(motion_series["definitions"])
             self.assertTrue(motion_series["series"])
+            expected_motion_units = [
+                "FUAV-G2-SC",
+                "FUAV-G2-ST1",
+                "FUAV-G2-ST2",
+                "FUAV-G2-ST3",
+                "EUAV-T1",
+                "EUAV-T2",
+            ]
+            self.assertEqual(
+                [unit["unit_id"] for unit in motion_series["units"]],
+                expected_motion_units,
+            )
+            pq_select = re.search(r'<select id="unit-select".*?</select>', html, re.DOTALL)
+            motion_select = re.search(
+                r'<select id="motion-unit-select".*?</select>',
+                html,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(pq_select)
+            self.assertIsNotNone(motion_select)
+            option_pattern = re.compile(r'<option value="([^"]+)"')
+            self.assertEqual(
+                option_pattern.findall(pq_select.group(0)),
+                expected_motion_units[:4],
+            )
+            self.assertEqual(
+                option_pattern.findall(motion_select.group(0)),
+                expected_motion_units,
+            )
+            enemy_world_keys = {"speed_norm", "world_vx", "world_vy", "world_vz"}
+            for series in motion_series["series"]:
+                if not series["unit_id"].startswith("EUAV-"):
+                    continue
+                if series["key"] in enemy_world_keys:
+                    continue
+                self.assertTrue(
+                    all(point["value"] is None for point in series["points"]),
+                    (series["unit_id"], series["key"]),
+                )
             qa = subprocess.run(
                 [
                     "node",

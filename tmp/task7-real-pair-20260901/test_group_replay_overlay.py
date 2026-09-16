@@ -83,6 +83,7 @@ class GroupReplayOverlayTests(unittest.TestCase):
                     "toggle-lookahead-point",
                     "speed-chart",
                     "motion-parameter-controls",
+                    "motion-unit-select",
                     "task7-motion-series",
                     "group-q-control-records",
                     "fixed-toolbar-style",
@@ -115,6 +116,14 @@ class GroupReplayOverlayTests(unittest.TestCase):
             self.assertEqual({record["unit_id"] for record in controls}, EXPECTED_IDS - {"EUAV-T1"})
             self.assertTrue(all("planning_mode" in record for record in controls))
 
+            pq_select = re.search(r'<select id="unit-select".*?</select>', html, re.DOTALL)
+            motion_select = re.search(r'<select id="motion-unit-select".*?</select>', html, re.DOTALL)
+            self.assertIsNotNone(pq_select)
+            self.assertIsNotNone(motion_select)
+            self.assertNotIn("EUAV-T1", pq_select.group(0))
+            self.assertIn("EUAV-T1", motion_select.group(0))
+            self.assertNotIn('String(series.unit_id||"")===groupSelectedFriendlyId()', html)
+
             report = json.loads(
                 (output_dir / "los_lookahead_group_report.json").read_text(encoding="utf-8")
             )
@@ -123,7 +132,7 @@ class GroupReplayOverlayTests(unittest.TestCase):
             self.assertEqual(report["target_contract"]["target_id"], "EUAV-T1")
             self.assertEqual(report["target_contract"]["behavior"], "frozen_one_to_one_enemy_escape")
             self.assertEqual(report["control_contract"]["lookahead_distance_m"], 100.0)
-            self.assertEqual(report["control_contract"]["contact_distance_m"], 1.0)
+            self.assertEqual(report["control_contract"]["contact_distance_m"], 5.0)
             self.assertNotIn("noncontact", json.dumps(report, ensure_ascii=False).lower())
 
             manifest = json.loads(

@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime
 import hashlib
 import json
@@ -15,7 +16,7 @@ import math
 from pathlib import Path
 import sys
 import time
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -39,9 +40,10 @@ from run_los_lookahead_control_group import (
     EnemyCornerEscapeController,
     LookaheadGeometry,
     SingleGroupLosLookaheadEngine,
-    group_runtime_scopes,
+    group_runtime_scopes as inherited_group_runtime_scopes,
     project_and_lookahead,
 )
+from run_los_lookahead_control_pair import CornerEscapeUpdate
 from waypoint_tracking_validation.controller import CascadeController, ReferenceTarget
 from waypoint_tracking_validation.profile import CascadeGains, TrackingProfile
 
@@ -58,9 +60,32 @@ INITIAL_TARGET_POSITIONS = {
 }
 RUNTIME_IDS = frozenset((*FRIENDLY_IDS, *TARGET_IDS))
 OUTPUT_PARENT = EXPERIMENT_ROOT / "single_group_vs_two_targets_runs"
-COLLISION_DISTANCE_M = 1.0
+COLLISION_DISTANCE_M = 5.0
 PRIMARY_LIMIT_PER_TARGET = 1
+UNASSIGNED_LOCAL_THREAT_DISTANCE_M = 1000.0
+UNASSIGNED_LOCAL_THREAT_BLEND_START_DISTANCE_M = 1100.0
+UNASSIGNED_PATROL_BOUNDARY_INSET_M = 500.0
+UNASSIGNED_PATROL_SPEED_FRACTION = 0.60
+SINGLE_BOUNDARY_RECOVERY_BREAKOUT_START_FACTOR = 1.75
+SINGLE_BOUNDARY_RECOVERY_RELEASE_FACTOR = 2.50
+SINGLE_BOUNDARY_RECOVERY_INWARD_WEIGHT = 0.50
+ESCAPE_MANEUVER_HOLD_S = 1.0
+ESCAPE_MANEUVER_SWITCH_ADVANTAGE = 0.10
 _EPS = 1e-12
+
+
+@contextmanager
+def group_runtime_scopes():
+    """保留冻结版作用域，但恢复双目标运行所需的预测式圆柱安全。"""
+
+    cylinder_escape = planning._kinematic_cylinder_escape
+    with inherited_group_runtime_scopes():
+        inherited_passthrough = planning._kinematic_cylinder_escape
+        planning._kinematic_cylinder_escape = cylinder_escape
+        try:
+            yield
+        finally:
+            planning._kinematic_cylinder_escape = inherited_passthrough
 
 
 def build_group_config(*, duration_s: float = 300.0) -> ScenarioConfig:
@@ -79,7 +104,7 @@ def build_group_config(*, duration_s: float = 300.0) -> ScenarioConfig:
             f"双目标初始位置发生漂移: expected={INITIAL_TARGET_POSITIONS!r}, actual={actual_positions!r}"
         )
     if config.collision_distance_m != COLLISION_DISTANCE_M:
-        raise AssertionError("双目标接触距离必须保持 1 m")
+        raise AssertionError("双目标有效打击半径必须保持 5 m")
     return config
 
 
@@ -115,6 +140,763 @@ def _unit(vector: Sequence[float] | np.ndarray, fallback: Sequence[float] | np.n
     return np.array([1.0, 0.0, 0.0], dtype=float)
 
 
+def _active_environment_boundary_directions(
+    target_state: object,
+    safe_command: state_dynamics.GuidanceCommand,
+    config: object,
+) -> tuple[np.ndarray, ...]:
+    """返回统一环境层当前已经要求保持的地图内向半空间。"""
+
+    position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+    bounds = np.asarray(getattr(config, "map_bounds_m"), dtype=float)
+    if bounds.shape != (3, 2) or not np.all(np.isfinite(bounds)):
+        raise ValueError("config.map_bounds_m must be a finite 3x2 array")
+    warning_range = float(getattr(config, "repulsion_range_m"))
+    if not math.isfinite(warning_range) or warning_range < 0.0:
+        raise ValueError("config.repulsion_range_m must be finite and non-negative")
+    if not isinstance(safe_command, state_dynamics.GuidanceCommand):
+        raise TypeError("safe_command must be GuidanceCommand")
+    axes = (0, 1, 2) if getattr(target_state, "platform", None) == "uav" else (0, 1)
+    required: list[np.ndarray] = []
+    for axis in axes:
+        low, high = bounds[axis]
+        for clearance, inward_sign in (
+            (float(position[axis] - low), 1.0),
+            (float(high - position[axis]), -1.0),
+        ):
+            if clearance > warning_range + _EPS:
+                continue
+            inward = np.zeros(3, dtype=float)
+            inward[axis] = inward_sign
+            required.append(inward)
+    return tuple(required)
+
+
+def _active_environment_safety_sources(
+    target_state: object,
+    config: object,
+) -> tuple[str, ...]:
+    """标记当前统一环境安全层可能接管的边界或圆柱来源。"""
+
+    position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+    warning_range = float(getattr(config, "repulsion_range_m"))
+    if not math.isfinite(warning_range) or warning_range < 0.0:
+        raise ValueError("config.repulsion_range_m must be finite and non-negative")
+    bounds = np.asarray(getattr(config, "map_bounds_m"), dtype=float)
+    if bounds.shape != (3, 2) or not np.all(np.isfinite(bounds)):
+        raise ValueError("config.map_bounds_m must be a finite 3x2 array")
+
+    sources: list[str] = []
+    axis_names = ("x", "y", "z")
+    axes = (0, 1, 2) if getattr(target_state, "platform", None) == "uav" else (0, 1)
+    for axis in axes:
+        low, high = bounds[axis]
+        if float(position[axis] - low) <= warning_range + _EPS:
+            sources.append(f"map_boundary:{axis_names[axis]}_low")
+        if float(high - position[axis]) <= warning_range + _EPS:
+            sources.append(f"map_boundary:{axis_names[axis]}_high")
+
+    for obstacle in getattr(config, "obstacles"):
+        if not (
+            float(getattr(obstacle, "z_min_m")) - _EPS
+            <= float(position[2])
+            <= float(getattr(obstacle, "z_max_m")) + _EPS
+        ):
+            continue
+        center_xy = np.asarray(getattr(obstacle, "center_xy_m"), dtype=float)
+        clearance = float(np.linalg.norm(position[:2] - center_xy)) - float(
+            getattr(obstacle, "radius_m")
+        )
+        if clearance <= warning_range + _EPS:
+            sources.append(f"cylinder:{getattr(obstacle, 'obstacle_id')}")
+    return tuple(sources)
+
+
+@dataclass(frozen=True, slots=True)
+class SingleBoundaryRecoveryUpdate:
+    """单条水平边界脱离控制器的一步输出。"""
+
+    command: state_dynamics.GuidanceCommand
+    active: bool
+    event: str | None
+    boundary_axis: int | None
+    boundary_side: int | None
+    clearance_m: float | None
+
+
+class SingleBoundaryRecoveryController:
+    """贴近单条水平边界时沿边运动并保持温和向内分量。"""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._boundary_axis: int | None = None
+        self._boundary_side: int | None = None
+        self._breakout_started = False
+
+    @staticmethod
+    def _boundary_clearance(
+        position_m: np.ndarray,
+        bounds: np.ndarray,
+        axis: int,
+        side: int,
+    ) -> float:
+        low, high = bounds[axis]
+        return float(position_m[axis] - low if side < 0 else high - position_m[axis])
+
+    @classmethod
+    def _near_horizontal_boundaries(
+        cls,
+        position_m: np.ndarray,
+        bounds: np.ndarray,
+        warning_range_m: float,
+    ) -> list[tuple[int, int, float]]:
+        nearby: list[tuple[int, int, float]] = []
+        for axis in (0, 1):
+            low_clearance = cls._boundary_clearance(position_m, bounds, axis, -1)
+            high_clearance = cls._boundary_clearance(position_m, bounds, axis, 1)
+            if low_clearance < warning_range_m:
+                nearby.append((axis, -1, low_clearance))
+            elif high_clearance < warning_range_m:
+                nearby.append((axis, 1, high_clearance))
+        return nearby
+
+    def _result(
+        self,
+        command: state_dynamics.GuidanceCommand,
+        *,
+        active: bool,
+        event: str | None,
+        clearance_m: float | None,
+    ) -> SingleBoundaryRecoveryUpdate:
+        return SingleBoundaryRecoveryUpdate(
+            command=command,
+            active=active,
+            event=event,
+            boundary_axis=self._boundary_axis if active else None,
+            boundary_side=self._boundary_side if active else None,
+            clearance_m=clearance_m,
+        )
+
+    def update(
+        self,
+        target_state: object,
+        fallback_command: state_dynamics.GuidanceCommand,
+        config: object,
+    ) -> SingleBoundaryRecoveryUpdate:
+        position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+        bounds = np.asarray(getattr(config, "map_bounds_m"), dtype=float)
+        if bounds.shape != (3, 2) or not np.all(np.isfinite(bounds)):
+            raise ValueError("config.map_bounds_m must be a finite 3x2 array")
+        warning_range = float(getattr(config, "repulsion_range_m"))
+        breakout_start_range = (
+            SINGLE_BOUNDARY_RECOVERY_BREAKOUT_START_FACTOR * warning_range
+        )
+        release_range = SINGLE_BOUNDARY_RECOVERY_RELEASE_FACTOR * warning_range
+        nearby = self._near_horizontal_boundaries(
+            position,
+            bounds,
+            warning_range,
+        )
+
+        if len(nearby) >= 2:
+            event = "deferred_to_corner" if self._boundary_axis is not None else None
+            self.reset()
+            return self._result(
+                fallback_command,
+                active=False,
+                event=event,
+                clearance_m=min(item[2] for item in nearby),
+            )
+
+        event: str | None = None
+        if self._boundary_axis is None:
+            if len(nearby) != 1:
+                return self._result(
+                    fallback_command,
+                    active=False,
+                    event=None,
+                    clearance_m=None,
+                )
+            self._boundary_axis, self._boundary_side, clearance = nearby[0]
+            event = "entered"
+        else:
+            assert self._boundary_side is not None
+            clearance = self._boundary_clearance(
+                position,
+                bounds,
+                self._boundary_axis,
+                self._boundary_side,
+            )
+            if clearance >= release_range:
+                self.reset()
+                return self._result(
+                    fallback_command,
+                    active=False,
+                    event="exited",
+                    clearance_m=clearance,
+                )
+            if not self._breakout_started and clearance >= breakout_start_range:
+                self._breakout_started = True
+                event = "breakout_started"
+
+        assert self._boundary_axis is not None
+        assert self._boundary_side is not None
+        fallback_direction = np.asarray(
+            fallback_command.desired_world_direction,
+            dtype=float,
+        )
+        tangent = fallback_direction.copy()
+        tangent[self._boundary_axis] = 0.0
+        if float(np.linalg.norm(tangent)) <= _EPS:
+            tangent = state_dynamics.world_velocity(target_state)  # type: ignore[arg-type]
+            tangent = np.asarray(tangent, dtype=float)
+            tangent[self._boundary_axis] = 0.0
+        if float(np.linalg.norm(tangent)) <= _EPS:
+            tangent = np.zeros(3, dtype=float)
+            tangent[1 - self._boundary_axis] = 1.0
+        tangent = _unit(tangent, (1.0, 0.0, 0.0))
+        inward = np.zeros(3, dtype=float)
+        inward[self._boundary_axis] = -float(self._boundary_side)
+        direction = _unit(
+            tangent + SINGLE_BOUNDARY_RECOVERY_INWARD_WEIGHT * inward,
+            inward,
+        )
+        command = state_dynamics.GuidanceCommand(
+            tuple(float(value) for value in direction),
+            float(fallback_command.desired_speed_fraction),
+            fallback_command.preserve_forward_momentum_during_reorientation,
+        )
+        return self._result(
+            command,
+            active=True,
+            event=event,
+            clearance_m=clearance,
+        )
+
+
+def _unassigned_inner_patrol_intent(
+    target_state: object,
+    config: object,
+) -> state_dynamics.GuidanceCommand:
+    """让远离打击兵的未分配目标在地图内圈作确定性水平巡航。"""
+
+    bounds = np.asarray(getattr(config, "map_bounds_m"), dtype=float)
+    if bounds.shape != (3, 2) or not np.all(np.isfinite(bounds)):
+        raise ValueError("map_bounds_m must be a finite (3, 2) array")
+    horizontal_span = bounds[:2, 1] - bounds[:2, 0]
+    if np.any(horizontal_span <= 0.0):
+        raise ValueError("horizontal map bounds must have positive span")
+
+    center_xy = np.mean(bounds[:2], axis=1)
+    half_min_span = 0.5 * float(np.min(horizontal_span))
+    patrol_radius_m = max(
+        half_min_span - UNASSIGNED_PATROL_BOUNDARY_INSET_M,
+        0.5 * half_min_span,
+    )
+    position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+    radial_xy = np.asarray(position[:2], dtype=float) - center_xy
+    radial_distance_m = float(np.linalg.norm(radial_xy))
+    if radial_distance_m <= _EPS:
+        radial_unit_xy = np.array([1.0, 0.0], dtype=float)
+    else:
+        radial_unit_xy = radial_xy / radial_distance_m
+
+    # 逆时针切向量维持巡航；径向项把目标收敛到距边界至少 500 m 的内圈。
+    tangent_xy = np.array([-radial_unit_xy[1], radial_unit_xy[0]], dtype=float)
+    normalized_radial_error = (
+        patrol_radius_m - radial_distance_m
+    ) / max(patrol_radius_m, _EPS)
+    radial_weight = float(np.clip(2.0 * normalized_radial_error, -2.0, 2.0))
+    horizontal_direction = tangent_xy + radial_weight * radial_unit_xy
+    direction = np.array(
+        [horizontal_direction[0], horizontal_direction[1], 0.0],
+        dtype=float,
+    )
+    direction = _unit(direction, (1.0, 0.0, 0.0))
+    return state_dynamics.GuidanceCommand(
+        tuple(float(value) for value in direction),
+        UNASSIGNED_PATROL_SPEED_FRACTION,
+    )
+
+
+def _blend_guidance_commands(
+    patrol_command: state_dynamics.GuidanceCommand,
+    escape_command: state_dynamics.GuidanceCommand,
+    escape_weight: float,
+) -> state_dynamics.GuidanceCommand:
+    """在巡航和局部逃逸之间连续插值，避免距离阈值处方向跳变。"""
+
+    weight = float(np.clip(escape_weight, 0.0, 1.0))
+    patrol_direction = np.asarray(
+        patrol_command.desired_world_direction,
+        dtype=float,
+    )
+    escape_direction = np.asarray(
+        escape_command.desired_world_direction,
+        dtype=float,
+    )
+    direction = _unit(
+        (1.0 - weight) * patrol_direction + weight * escape_direction,
+        escape_direction,
+    )
+    speed_fraction = (
+        (1.0 - weight) * float(patrol_command.desired_speed_fraction)
+        + weight * float(escape_command.desired_speed_fraction)
+    )
+    return state_dynamics.GuidanceCommand(
+        tuple(float(value) for value in direction),
+        speed_fraction,
+        (
+            patrol_command.preserve_forward_momentum_during_reorientation
+            or escape_command.preserve_forward_momentum_during_reorientation
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EscapeManeuverHoldUpdate:
+    """逐目标短时逃逸机动保持的一步输出。"""
+
+    command: state_dynamics.GuidanceCommand
+    active: bool
+    held: bool
+    event: str | None
+    hold_age_s: float | None
+    raw_away_projection: float | None
+    held_away_projection: float | None
+    switch_advantage: float | None
+    held_direction_w: tuple[float, float, float] | None
+
+
+class EscapeManeuverHoldController:
+    """抑制预测候选因微小评分差而在相邻控制拍之间反复切换。"""
+
+    def __init__(
+        self,
+        *,
+        minimum_hold_s: float = ESCAPE_MANEUVER_HOLD_S,
+        switch_advantage: float = ESCAPE_MANEUVER_SWITCH_ADVANTAGE,
+    ) -> None:
+        if not math.isfinite(minimum_hold_s) or minimum_hold_s < 0.0:
+            raise ValueError("minimum_hold_s must be finite and non-negative")
+        if not math.isfinite(switch_advantage) or switch_advantage < 0.0:
+            raise ValueError("switch_advantage must be finite and non-negative")
+        self.minimum_hold_s = float(minimum_hold_s)
+        self.switch_advantage = float(switch_advantage)
+        self.reset()
+
+    def reset(self) -> None:
+        self._held_direction_w: np.ndarray | None = None
+        self._hold_started_s: float | None = None
+
+    def _select(self, direction: np.ndarray, time_s: float) -> None:
+        self._held_direction_w = direction.copy()
+        self._hold_started_s = float(time_s)
+
+    @staticmethod
+    def _command_with_direction(
+        raw_command: state_dynamics.GuidanceCommand,
+        direction: np.ndarray,
+    ) -> state_dynamics.GuidanceCommand:
+        return state_dynamics.GuidanceCommand(
+            tuple(float(value) for value in direction),
+            float(raw_command.desired_speed_fraction),
+            raw_command.preserve_forward_momentum_during_reorientation,
+        )
+
+    def update(
+        self,
+        target_state: object,
+        threat_state: object | None,
+        raw_command: state_dynamics.GuidanceCommand,
+        config: object,
+        *,
+        time_s: float,
+        active: bool,
+        required_directions: Sequence[np.ndarray] = (),
+    ) -> EscapeManeuverHoldUpdate:
+        del config
+        now_s = float(time_s)
+        if not math.isfinite(now_s):
+            raise ValueError("time_s must be finite")
+        if not active or threat_state is None:
+            event = "released" if self._held_direction_w is not None else None
+            self.reset()
+            return EscapeManeuverHoldUpdate(
+                command=raw_command,
+                active=False,
+                held=False,
+                event=event,
+                hold_age_s=None,
+                raw_away_projection=None,
+                held_away_projection=None,
+                switch_advantage=None,
+                held_direction_w=None,
+            )
+
+        raw_direction = _unit(
+            np.asarray(raw_command.desired_world_direction, dtype=float),
+            (1.0, 0.0, 0.0),
+        )
+        target_position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+        threat_position = state_dynamics.world_position(threat_state)  # type: ignore[arg-type]
+        away_direction = _unit(target_position - threat_position, raw_direction)
+        constraints = tuple(
+            _unit(np.asarray(direction, dtype=float), raw_direction)
+            for direction in required_directions
+        )
+        raw_away_projection = float(np.dot(raw_direction, away_direction))
+
+        if self._held_direction_w is None or self._hold_started_s is None:
+            self._select(raw_direction, now_s)
+            return EscapeManeuverHoldUpdate(
+                command=self._command_with_direction(raw_command, raw_direction),
+                active=True,
+                held=False,
+                event="selected",
+                hold_age_s=0.0,
+                raw_away_projection=raw_away_projection,
+                held_away_projection=raw_away_projection,
+                switch_advantage=0.0,
+                held_direction_w=tuple(float(value) for value in raw_direction),
+            )
+
+        held_direction = self._held_direction_w
+        held_away_projection = float(np.dot(held_direction, away_direction))
+        advantage = raw_away_projection - held_away_projection
+        hold_age_s = max(0.0, now_s - self._hold_started_s)
+        held_is_safe = bool(
+            held_away_projection >= -1e-9
+            and all(
+                float(np.dot(held_direction, direction)) >= -1e-9
+                for direction in constraints
+            )
+        )
+        same_direction = np.allclose(
+            held_direction,
+            raw_direction,
+            rtol=0.0,
+            atol=1e-12,
+        )
+
+        event: str | None = None
+        hold_previous = False
+        if not held_is_safe:
+            event = "unsafe_switch"
+        elif same_direction:
+            hold_previous = False
+        elif hold_age_s < self.minimum_hold_s - _EPS:
+            hold_previous = True
+        elif advantage < self.switch_advantage - _EPS:
+            hold_previous = True
+        else:
+            event = "advantage_switch"
+
+        if hold_previous:
+            output_direction = held_direction
+        else:
+            output_direction = raw_direction
+            if event is not None:
+                self._select(raw_direction, now_s)
+
+        return EscapeManeuverHoldUpdate(
+            command=self._command_with_direction(raw_command, output_direction),
+            active=True,
+            held=hold_previous,
+            event=event,
+            hold_age_s=hold_age_s,
+            raw_away_projection=raw_away_projection,
+            held_away_projection=held_away_projection,
+            switch_advantage=advantage,
+            held_direction_w=tuple(
+                float(value) for value in self._held_direction_w
+            ),
+        )
+
+    def reanchor_from_safe_command(
+        self,
+        safe_command: state_dynamics.GuidanceCommand,
+        *,
+        time_s: float,
+    ) -> tuple[float, float, float] | None:
+        """环境安全层接管后，以实际安全方向重建机动保持状态。"""
+
+        if self._held_direction_w is None:
+            return None
+        direction = np.asarray(safe_command.desired_world_direction, dtype=float)
+        norm = float(np.linalg.norm(direction))
+        if norm <= _EPS:
+            self.reset()
+            return None
+        direction = direction / norm
+        self._select(direction, float(time_s))
+        return tuple(float(value) for value in direction)
+
+
+@dataclass(frozen=True, slots=True)
+class EscapeHeadingLockUpdate:
+    """近距逃逸航向锁的一步输出。"""
+
+    command: state_dynamics.GuidanceCommand
+    active: bool
+    constrained: bool
+    event: str | None
+    entry_forward_w: tuple[float, float, float] | None
+    raw_entry_projection: float | None
+    final_entry_projection: float | None
+    final_away_projection: float | None
+
+
+class EscapeHeadingLockController:
+    """锁定进入近距区时的前向半球，禁止逃逸指令逐步掉头。"""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._entry_forward_w: np.ndarray | None = None
+        self._previous_direction_w: np.ndarray | None = None
+
+    @staticmethod
+    def _append_candidate(
+        candidates: list[np.ndarray],
+        candidate: np.ndarray,
+        required_directions: Sequence[np.ndarray],
+    ) -> None:
+        norm = float(np.linalg.norm(candidate))
+        if norm <= _EPS:
+            return
+        direction = candidate / norm
+        if any(
+            float(np.dot(direction, required_direction)) < -1e-9
+            for required_direction in required_directions
+        ):
+            return
+        if any(
+            np.allclose(direction, existing, rtol=0.0, atol=1e-12)
+            for existing in candidates
+        ):
+            return
+        candidates.append(direction)
+
+    @classmethod
+    def _front_hemisphere_direction(
+        cls,
+        raw_direction: np.ndarray,
+        entry_forward: np.ndarray,
+        away_direction: np.ndarray,
+        required_directions: Sequence[np.ndarray] = (),
+        *,
+        allow_infeasible_fallback: bool = True,
+    ) -> np.ndarray | None:
+        constraints = tuple(
+            _unit(np.asarray(direction, dtype=float), entry_forward)
+            for direction in (
+                entry_forward,
+                away_direction,
+                *required_directions,
+            )
+        )
+        candidates: list[np.ndarray] = []
+        cls._append_candidate(candidates, raw_direction, constraints)
+        for constraint in constraints:
+            cls._append_candidate(
+                candidates,
+                raw_direction
+                - float(np.dot(raw_direction, constraint)) * constraint,
+                constraints,
+            )
+            cls._append_candidate(candidates, constraint, constraints)
+
+        for first_index, first in enumerate(constraints):
+            for second in constraints[first_index + 1 :]:
+                intersection_axis = np.cross(first, second)
+                for candidate in (intersection_axis, -intersection_axis):
+                    cls._append_candidate(candidates, candidate, constraints)
+
+        reference_axis = (
+            np.array([0.0, 0.0, 1.0], dtype=float)
+            if abs(float(entry_forward[2])) < 0.9
+            else np.array([0.0, 1.0, 0.0], dtype=float)
+        )
+        lateral = _unit(np.cross(entry_forward, reference_axis), (0.0, 1.0, 0.0))
+        vertical = _unit(np.cross(entry_forward, lateral), (0.0, 0.0, 1.0))
+        basis_directions = (
+            lateral,
+            -lateral,
+            vertical,
+            -vertical,
+            np.array([1.0, 0.0, 0.0], dtype=float),
+            np.array([-1.0, 0.0, 0.0], dtype=float),
+            np.array([0.0, 1.0, 0.0], dtype=float),
+            np.array([0.0, -1.0, 0.0], dtype=float),
+            np.array([0.0, 0.0, 1.0], dtype=float),
+            np.array([0.0, 0.0, -1.0], dtype=float),
+        )
+        for candidate in basis_directions:
+            cls._append_candidate(candidates, candidate, constraints)
+
+        if not candidates:
+            if not allow_infeasible_fallback:
+                return None
+            return lateral
+        return max(
+            candidates,
+            key=lambda candidate: (
+                float(np.dot(candidate, raw_direction)),
+                min(float(np.dot(candidate, item)) for item in constraints),
+                sum(float(np.dot(candidate, item)) for item in constraints),
+            ),
+        )
+
+    @staticmethod
+    def _direction_step_limit_rad(target_state: object, config: object) -> float:
+        position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+        velocity = state_dynamics.world_velocity(target_state)  # type: ignore[arg-type]
+        if float(position[2]) < -_EPS:
+            medium = "underwater"
+        elif float(position[2]) > _EPS:
+            medium = "air"
+        else:
+            medium = "underwater" if float(velocity[2]) < 0.0 else "air"
+        limits = getattr(config, "uav_motion_limits")[
+            (str(getattr(target_state, "side", "enemy")), medium)
+        ]
+        angular_rate = max(
+            float(getattr(limits, "q_abs_max_radps")),
+            float(getattr(limits, "r_abs_max_radps")),
+        )
+        return angular_rate * float(getattr(config, "dt_s"))
+
+    @staticmethod
+    def _slew_direction(
+        previous: np.ndarray,
+        target: np.ndarray,
+        max_step_rad: float,
+    ) -> np.ndarray:
+        cosine = float(np.clip(np.dot(previous, target), -1.0, 1.0))
+        angle = float(np.arccos(cosine))
+        if angle <= max(max_step_rad, 0.0) + _EPS:
+            return target
+        if angle <= _EPS:
+            return previous
+        fraction = max(max_step_rad, 0.0) / angle
+        sine = float(np.sin(angle))
+        if abs(sine) <= _EPS:
+            return _unit(
+                (1.0 - fraction) * previous + fraction * target,
+                target,
+            )
+        direction = (
+            np.sin((1.0 - fraction) * angle) / sine * previous
+            + np.sin(fraction * angle) / sine * target
+        )
+        return _unit(direction, target)
+
+    def update(
+        self,
+        target_state: object,
+        threat_state: object | None,
+        raw_command: state_dynamics.GuidanceCommand,
+        config: object,
+        *,
+        active: bool,
+        required_directions: Sequence[np.ndarray] = (),
+    ) -> EscapeHeadingLockUpdate:
+        if not active or threat_state is None:
+            event = "released" if self._entry_forward_w is not None else None
+            self.reset()
+            return EscapeHeadingLockUpdate(
+                command=raw_command,
+                active=False,
+                constrained=False,
+                event=event,
+                entry_forward_w=None,
+                raw_entry_projection=None,
+                final_entry_projection=None,
+                final_away_projection=None,
+            )
+
+        raw_direction = _unit(
+            np.asarray(raw_command.desired_world_direction, dtype=float),
+            (1.0, 0.0, 0.0),
+        )
+        event: str | None = None
+        if self._entry_forward_w is None:
+            velocity = state_dynamics.world_velocity(target_state)  # type: ignore[arg-type]
+            self._entry_forward_w = _unit(velocity, raw_direction)
+            event = "entered"
+        entry_forward = self._entry_forward_w
+        target_position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+        threat_position = state_dynamics.world_position(threat_state)  # type: ignore[arg-type]
+        away_direction = _unit(target_position - threat_position, raw_direction)
+        direction = self._front_hemisphere_direction(
+            raw_direction,
+            entry_forward,
+            away_direction,
+            required_directions,
+        )
+        assert direction is not None
+        if self._previous_direction_w is not None:
+            previous = self._previous_direction_w
+            previous_is_still_safe = (
+                float(np.dot(previous, entry_forward)) >= -1e-9
+                and float(np.dot(previous, away_direction)) >= -1e-9
+                and all(
+                    float(np.dot(previous, direction)) >= -1e-9
+                    for direction in required_directions
+                )
+            )
+            if previous_is_still_safe:
+                direction = self._slew_direction(
+                    previous,
+                    direction,
+                    self._direction_step_limit_rad(target_state, config),
+                )
+        self._previous_direction_w = direction.copy()
+        constrained = not np.allclose(
+            direction,
+            raw_direction,
+            rtol=0.0,
+            atol=1e-12,
+        )
+        command = state_dynamics.GuidanceCommand(
+            tuple(float(value) for value in direction),
+            float(raw_command.desired_speed_fraction),
+            raw_command.preserve_forward_momentum_during_reorientation,
+        )
+        return EscapeHeadingLockUpdate(
+            command=command,
+            active=True,
+            constrained=constrained,
+            event=event,
+            entry_forward_w=tuple(float(value) for value in entry_forward),
+            raw_entry_projection=float(np.dot(raw_direction, entry_forward)),
+            final_entry_projection=float(np.dot(direction, entry_forward)),
+            final_away_projection=float(np.dot(direction, away_direction)),
+        )
+
+    def reanchor_from_safe_command(
+        self,
+        safe_command: state_dynamics.GuidanceCommand,
+    ) -> tuple[float, float, float] | None:
+        """安全层突破软航向约束后，以实际安全航向建立下一拍的新锁。"""
+
+        if self._entry_forward_w is None:
+            return None
+        direction = np.asarray(safe_command.desired_world_direction, dtype=float)
+        norm = float(np.linalg.norm(direction))
+        if norm <= _EPS:
+            self._previous_direction_w = None
+            return None
+        direction = direction / norm
+        self._entry_forward_w = direction.copy()
+        self._previous_direction_w = direction.copy()
+        return tuple(float(value) for value in direction)
+
+
 class _PredictiveEscapeAuditConfig:
     """记录正式逃逸函数是否读取了预测开关，同时透传全部配置。"""
 
@@ -140,10 +922,12 @@ class _PerTargetCornerEscapeDispatcher:
         controllers: dict[str, EnemyCornerEscapeController],
         call_counts: dict[str, int],
         call_records: list[dict[str, Any]],
+        is_enabled: Callable[[str], bool],
     ) -> None:
         self.controllers = controllers
         self.call_counts = call_counts
         self.call_records = call_records
+        self.is_enabled = is_enabled
 
     def reset(self) -> None:
         for controller in self.controllers.values():
@@ -162,6 +946,17 @@ class _PerTargetCornerEscapeDispatcher:
         controller = self.controllers.get(target_id)
         if controller is None:
             raise RuntimeError(f"双目标角点控制器缺少目标: {target_id!r}")
+        if not self.is_enabled(target_id):
+            controller.reset()
+            return CornerEscapeUpdate(
+                command=fallback_command,
+                active=False,
+                phase="inactive",
+                event=None,
+                primary_axis=None,
+                corner_sides=None,
+                target_m=None,
+            )
         update = controller.update(
             enemy_state,
             threat_state,
@@ -217,6 +1012,18 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             target_id: EnemyCornerEscapeController()
             for target_id in TARGET_IDS
         }
+        self.single_boundary_recovery_controllers = {
+            target_id: SingleBoundaryRecoveryController()
+            for target_id in TARGET_IDS
+        }
+        self.escape_maneuver_hold_controllers = {
+            target_id: EscapeManeuverHoldController()
+            for target_id in TARGET_IDS
+        }
+        self.escape_heading_lock_controllers = {
+            target_id: EscapeHeadingLockController()
+            for target_id in TARGET_IDS
+        }
         self.enemy_corner_escape_call_counts = {
             target_id: 0 for target_id in TARGET_IDS
         }
@@ -225,6 +1032,12 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             self.enemy_corner_escape_controllers,
             self.enemy_corner_escape_call_counts,
             self.enemy_corner_escape_call_records,
+            lambda target_id: target_id
+            in {
+                str(value)
+                for value in self.assignment_state.group_targets.values()
+                if value
+            },
         )
 
     def _reset_escape_audit(self) -> None:
@@ -236,6 +1049,9 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         self.enemy_corner_escape_call_records.clear()
         for target_id in TARGET_IDS:
             self.enemy_corner_escape_call_counts[target_id] = 0
+            self.single_boundary_recovery_controllers[target_id].reset()
+            self.escape_maneuver_hold_controllers[target_id].reset()
+            self.escape_heading_lock_controllers[target_id].reset()
 
     def _initialize_runtime(self) -> None:
         # 先让正式引擎创建完整的估计器／动力学对象，再在运行时做严格白名单隔离。
@@ -296,6 +1112,10 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
     def _guidance_dynamics(self) -> dict[str, state_dynamics.GuidanceCommand]:
         original_enemy_escape = planning.enemy_escape_intent
         original_predictive_escape = planning._predictive_enemy_escape_command
+        final_heading_context: dict[
+            str,
+            tuple[object, object, tuple[np.ndarray, ...], dict[str, Any]],
+        ] = {}
 
         def audited_predictive_escape(
             enemy_state: state_dynamics.TruthState,
@@ -337,22 +1157,176 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             far_distance_m: float,
         ) -> state_dynamics.GuidanceCommand:
             target_id = str(getattr(target_state, "unit_id", ""))
+            target_position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+            candidate_threats = tuple(threats)
+            threat_distances = {
+                str(getattr(threat, "unit_id", "")): float(
+                    np.linalg.norm(
+                        state_dynamics.world_position(threat) - target_position  # type: ignore[arg-type]
+                    )
+                )
+                for threat in candidate_threats
+            }
+            local_threats = tuple(
+                threat
+                for threat in candidate_threats
+                if threat_distances[str(getattr(threat, "unit_id", ""))]
+                <= UNASSIGNED_LOCAL_THREAT_DISTANCE_M + _EPS
+            )
+            transition_threats = tuple(
+                threat
+                for threat in candidate_threats
+                if threat_distances[str(getattr(threat, "unit_id", ""))]
+                <= UNASSIGNED_LOCAL_THREAT_BLEND_START_DISTANCE_M + _EPS
+            )
+            assigned_target_ids = {
+                str(value)
+                for value in self.assignment_state.group_targets.values()
+                if value
+            }
+            assigned = target_id in assigned_target_ids
+            if assigned:
+                selected_threats = candidate_threats
+                escape_mode = "assigned_predictive_escape"
+            else:
+                selected_threats = ()
+                escape_mode = "unassigned_inner_patrol"
             evidence: dict[str, Any] = {
                 "time_s": float(self.simulation_time_s),
                 "target_id": target_id,
-                "threat_ids": sorted(
-                    str(getattr(threat, "unit_id", "")) for threat in threats
+                "threat_ids": sorted(threat_distances),
+                "local_threat_ids": sorted(
+                    str(getattr(threat, "unit_id", "")) for threat in local_threats
                 ),
+                "transition_threat_ids": sorted(
+                    str(getattr(threat, "unit_id", ""))
+                    for threat in transition_threats
+                ),
+                "selected_threat_ids": sorted(
+                    str(getattr(threat, "unit_id", "")) for threat in selected_threats
+                ),
+                "nearest_threat_distance_m": (
+                    min(threat_distances.values()) if threat_distances else None
+                ),
+                "local_threat_distance_m": UNASSIGNED_LOCAL_THREAT_DISTANCE_M,
+                "local_threat_blend_start_distance_m": (
+                    UNASSIGNED_LOCAL_THREAT_BLEND_START_DISTANCE_M
+                ),
+                "assigned_target": assigned,
+                "escape_mode": escape_mode,
                 "predictive_config_type": type(config).__name__,
                 "predictive_flag_reads": 0,
                 "predictive_flag_values": [],
             }
-            command = original_enemy_escape(
+            if not assigned:
+                command = _unassigned_inner_patrol_intent(target_state, config)
+            else:
+                command = original_enemy_escape(
+                    target_state,
+                    selected_threats,
+                    _PredictiveEscapeAuditConfig(config, evidence),
+                    near_distance_m,
+                    far_distance_m,
+                )
+                evidence["escape_blend_weight"] = 1.0
+            nearest_transition_threat = (
+                min(
+                    transition_threats,
+                    key=lambda threat: threat_distances[
+                        str(getattr(threat, "unit_id", ""))
+                    ],
+                )
+                if assigned and transition_threats
+                else None
+            )
+            if assigned:
+                recovery = self.single_boundary_recovery_controllers[target_id].update(
+                    target_state,
+                    command,
+                    config,
+                )
+            else:
+                self.single_boundary_recovery_controllers[target_id].reset()
+                recovery = SingleBoundaryRecoveryUpdate(
+                    command=command,
+                    active=False,
+                    event=None,
+                    boundary_axis=None,
+                    boundary_side=None,
+                    clearance_m=None,
+                )
+            command = recovery.command
+            evidence["single_boundary_recovery_active"] = bool(recovery.active)
+            evidence["single_boundary_recovery_event"] = recovery.event
+            evidence["single_boundary_recovery_axis"] = recovery.boundary_axis
+            evidence["single_boundary_recovery_side"] = recovery.boundary_side
+            evidence["single_boundary_recovery_clearance_m"] = recovery.clearance_m
+            heading_constraints: tuple[np.ndarray, ...] = ()
+            if (
+                recovery.active
+                and recovery.boundary_axis is not None
+                and recovery.boundary_side is not None
+            ):
+                inward_direction = np.zeros(3, dtype=float)
+                inward_direction[recovery.boundary_axis] = -float(
+                    recovery.boundary_side
+                )
+                heading_constraints = (inward_direction,)
+            maneuver_hold = self.escape_maneuver_hold_controllers[target_id].update(
                 target_state,
-                threats,
-                _PredictiveEscapeAuditConfig(config, evidence),
-                near_distance_m,
-                far_distance_m,
+                nearest_transition_threat,
+                command,
+                config,
+                time_s=float(self.simulation_time_s),
+                active=nearest_transition_threat is not None,
+                required_directions=heading_constraints,
+            )
+            command = maneuver_hold.command
+            evidence["escape_maneuver_hold_active"] = bool(maneuver_hold.active)
+            evidence["escape_maneuver_hold_held"] = bool(maneuver_hold.held)
+            evidence["escape_maneuver_hold_event"] = maneuver_hold.event
+            evidence["escape_maneuver_hold_age_s"] = maneuver_hold.hold_age_s
+            evidence["escape_maneuver_hold_raw_away_projection"] = (
+                maneuver_hold.raw_away_projection
+            )
+            evidence["escape_maneuver_hold_previous_away_projection"] = (
+                maneuver_hold.held_away_projection
+            )
+            evidence["escape_maneuver_hold_switch_advantage"] = (
+                maneuver_hold.switch_advantage
+            )
+            evidence["escape_maneuver_hold_direction_w"] = (
+                None
+                if maneuver_hold.held_direction_w is None
+                else list(maneuver_hold.held_direction_w)
+            )
+            heading_lock = self.escape_heading_lock_controllers[target_id].update(
+                target_state,
+                nearest_transition_threat,
+                command,
+                config,
+                active=nearest_transition_threat is not None,
+                required_directions=heading_constraints,
+            )
+            command = heading_lock.command
+            evidence["escape_heading_lock_active"] = bool(heading_lock.active)
+            evidence["escape_heading_lock_constrained"] = bool(
+                heading_lock.constrained
+            )
+            evidence["escape_heading_lock_event"] = heading_lock.event
+            evidence["escape_heading_lock_entry_forward_w"] = (
+                None
+                if heading_lock.entry_forward_w is None
+                else list(heading_lock.entry_forward_w)
+            )
+            evidence["escape_heading_lock_raw_entry_projection"] = (
+                heading_lock.raw_entry_projection
+            )
+            evidence["escape_heading_lock_final_entry_projection"] = (
+                heading_lock.final_entry_projection
+            )
+            evidence["escape_heading_lock_final_away_projection"] = (
+                heading_lock.final_away_projection
             )
             evidence["command_direction_w"] = [
                 float(value) for value in command.desired_world_direction
@@ -360,6 +1334,15 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
             evidence["command_speed_fraction"] = float(
                 command.desired_speed_fraction
             )
+            if heading_lock.active and nearest_transition_threat is not None:
+                final_heading_context[target_id] = (
+                    target_state,
+                    nearest_transition_threat,
+                    heading_constraints,
+                    evidence,
+                )
+            else:
+                final_heading_context.pop(target_id, None)
             self.enemy_escape_call_counts[target_id] = (
                 self.enemy_escape_call_counts.get(target_id, 0) + 1
             )
@@ -369,7 +1352,117 @@ class SingleGroupTwoTargetEngine(SingleGroupLosLookaheadEngine):
         planning.enemy_escape_intent = audited_enemy_escape
         planning._predictive_enemy_escape_command = audited_predictive_escape
         try:
-            return super()._guidance_dynamics()
+            commands = super()._guidance_dynamics()
+            for target_id, context in final_heading_context.items():
+                target_state, threat_state, required_directions, evidence = context
+                final_command = commands.get(target_id)
+                if final_command is None:
+                    continue
+                environment_boundary_directions = (
+                    _active_environment_boundary_directions(
+                        target_state,
+                        final_command,
+                        self.config,
+                    )
+                )
+                pre_safety_direction = _unit(
+                    np.asarray(evidence["command_direction_w"], dtype=float),
+                    (1.0, 0.0, 0.0),
+                )
+                final_direction_value = np.asarray(
+                    final_command.desired_world_direction,
+                    dtype=float,
+                )
+                final_direction_norm = float(np.linalg.norm(final_direction_value))
+                final_direction = (
+                    final_direction_value / final_direction_norm
+                    if final_direction_norm > _EPS
+                    else np.zeros(3, dtype=float)
+                )
+                entry_forward_value = evidence.get(
+                    "escape_heading_lock_entry_forward_w"
+                )
+                entry_forward = (
+                    None
+                    if entry_forward_value is None
+                    else _unit(
+                        np.asarray(entry_forward_value, dtype=float),
+                        pre_safety_direction,
+                    )
+                )
+                target_position = state_dynamics.world_position(target_state)  # type: ignore[arg-type]
+                threat_position = state_dynamics.world_position(threat_state)  # type: ignore[arg-type]
+                away_direction = _unit(
+                    target_position - threat_position,
+                    pre_safety_direction,
+                )
+                safety_direction_changed = (
+                    final_direction_norm <= _EPS
+                    or not np.allclose(
+                        final_direction,
+                        pre_safety_direction,
+                        rtol=0.0,
+                        atol=1e-12,
+                    )
+                )
+                soft_heading_violated = bool(
+                    final_direction_norm > _EPS
+                    and entry_forward is not None
+                    and (
+                        float(np.dot(final_direction, entry_forward)) < -1e-9
+                        or float(np.dot(final_direction, away_direction)) < -1e-9
+                        or any(
+                            float(np.dot(final_direction, direction)) < -1e-9
+                            for direction in required_directions
+                        )
+                    )
+                )
+                safety_override = bool(
+                    safety_direction_changed and soft_heading_violated
+                )
+                reanchored_heading = None
+                if safety_override:
+                    reanchored_heading = self.escape_heading_lock_controllers[
+                        target_id
+                    ].reanchor_from_safe_command(final_command)
+                reanchored_maneuver = None
+                if safety_direction_changed:
+                    reanchored_maneuver = self.escape_maneuver_hold_controllers[
+                        target_id
+                    ].reanchor_from_safe_command(
+                        final_command,
+                        time_s=float(self.simulation_time_s),
+                    )
+                evidence["post_safety_command_direction_w"] = [
+                    float(value)
+                    for value in final_command.desired_world_direction
+                ]
+                evidence["escape_heading_lock_environment_boundary_directions"] = [
+                    [float(value) for value in direction]
+                    for direction in environment_boundary_directions
+                ]
+                evidence["escape_heading_lock_safety_sources"] = list(
+                    _active_environment_safety_sources(
+                        target_state,
+                        self.config,
+                    )
+                )
+                evidence["escape_heading_lock_safety_direction_changed"] = bool(
+                    safety_direction_changed
+                )
+                evidence["escape_heading_lock_safety_override"] = safety_override
+                evidence["escape_heading_lock_reanchored_heading_w"] = (
+                    None
+                    if reanchored_heading is None
+                    else list(reanchored_heading)
+                )
+                evidence["escape_maneuver_hold_reanchored_direction_w"] = (
+                    None
+                    if reanchored_maneuver is None
+                    else list(reanchored_maneuver)
+                )
+            self._current_guidances = commands
+            return commands
         finally:
             planning._predictive_enemy_escape_command = original_predictive_escape
             planning.enemy_escape_intent = original_enemy_escape
@@ -785,6 +1878,91 @@ def _group_metrics(engine: SingleGroupTwoTargetEngine) -> dict[str, Any]:
         )
         for target_id in TARGET_IDS
     }
+    enemy_escape_mode_counts: dict[str, dict[str, int]] = {
+        target_id: {} for target_id in TARGET_IDS
+    }
+    for record in engine.enemy_escape_call_records:
+        target_id = str(record.get("target_id", ""))
+        mode = str(record.get("escape_mode", "unknown"))
+        if target_id not in enemy_escape_mode_counts:
+            continue
+        target_counts = enemy_escape_mode_counts[target_id]
+        target_counts[mode] = target_counts.get(mode, 0) + 1
+    single_boundary_recovery_active_steps = {
+        target_id: sum(
+            bool(record.get("single_boundary_recovery_active"))
+            for record in engine.enemy_escape_call_records
+            if record.get("target_id") == target_id
+        )
+        for target_id in TARGET_IDS
+    }
+    single_boundary_recovery_events = [
+        {
+            "time_s": float(record["time_s"]),
+            "target_id": str(record["target_id"]),
+            "event": str(record["single_boundary_recovery_event"]),
+            "boundary_axis": record.get("single_boundary_recovery_axis"),
+            "boundary_side": record.get("single_boundary_recovery_side"),
+            "clearance_m": record.get("single_boundary_recovery_clearance_m"),
+        }
+        for record in engine.enemy_escape_call_records
+        if record.get("single_boundary_recovery_event") is not None
+    ]
+    escape_maneuver_hold_held_steps = {
+        target_id: sum(
+            bool(record.get("escape_maneuver_hold_held"))
+            for record in engine.enemy_escape_call_records
+            if record.get("target_id") == target_id
+        )
+        for target_id in TARGET_IDS
+    }
+    escape_maneuver_hold_events = [
+        {
+            "time_s": float(record["time_s"]),
+            "target_id": str(record["target_id"]),
+            "event": str(record["escape_maneuver_hold_event"]),
+            "hold_age_s": record.get("escape_maneuver_hold_age_s"),
+            "raw_away_projection": record.get(
+                "escape_maneuver_hold_raw_away_projection"
+            ),
+            "previous_away_projection": record.get(
+                "escape_maneuver_hold_previous_away_projection"
+            ),
+            "switch_advantage": record.get(
+                "escape_maneuver_hold_switch_advantage"
+            ),
+            "held_direction_w": record.get("escape_maneuver_hold_direction_w"),
+        }
+        for record in engine.enemy_escape_call_records
+        if record.get("escape_maneuver_hold_event") is not None
+    ]
+    escape_heading_lock_safety_override_counts = {
+        target_id: sum(
+            bool(record.get("escape_heading_lock_safety_override"))
+            for record in engine.enemy_escape_call_records
+            if record.get("target_id") == target_id
+        )
+        for target_id in TARGET_IDS
+    }
+    escape_heading_lock_safety_override_events = [
+        {
+            "time_s": float(record["time_s"]),
+            "target_id": str(record["target_id"]),
+            "environment_boundary_directions": record.get(
+                "escape_heading_lock_environment_boundary_directions",
+                [],
+            ),
+            "safety_sources": record.get(
+                "escape_heading_lock_safety_sources",
+                [],
+            ),
+            "reanchored_heading_w": record.get(
+                "escape_heading_lock_reanchored_heading_w"
+            ),
+        }
+        for record in engine.enemy_escape_call_records
+        if record.get("escape_heading_lock_safety_override")
+    ]
     planning_records = list(engine.planning_input_records)
     planning_verification = [
         bool(record.get("planning_snapshot_used"))
@@ -825,6 +2003,37 @@ def _group_metrics(engine: SingleGroupTwoTargetEngine) -> dict[str, Any]:
         "predictive_enemy_escape_inner_call_count_by_target": predictive_inner_call_counts,
         "predictive_enemy_escape_returned_non_none_by_target": predictive_returned_non_none_counts,
         "predictive_enemy_escape_selected_count_by_target": predictive_selected_counts,
+        "enemy_escape_mode_count_by_target": enemy_escape_mode_counts,
+        "unassigned_local_threat_distance_m": UNASSIGNED_LOCAL_THREAT_DISTANCE_M,
+        "single_boundary_recovery_active_steps_by_target": (
+            single_boundary_recovery_active_steps
+        ),
+        "single_boundary_recovery_events": single_boundary_recovery_events,
+        "single_boundary_recovery_entry_range_m": float(
+            engine.config.repulsion_range_m
+        ),
+        "single_boundary_recovery_breakout_start_range_m": float(
+            SINGLE_BOUNDARY_RECOVERY_BREAKOUT_START_FACTOR
+            * engine.config.repulsion_range_m
+        ),
+        "single_boundary_recovery_release_range_m": float(
+            SINGLE_BOUNDARY_RECOVERY_RELEASE_FACTOR
+            * engine.config.repulsion_range_m
+        ),
+        "escape_maneuver_hold_held_steps_by_target": (
+            escape_maneuver_hold_held_steps
+        ),
+        "escape_maneuver_hold_events": escape_maneuver_hold_events,
+        "escape_maneuver_minimum_hold_s": ESCAPE_MANEUVER_HOLD_S,
+        "escape_maneuver_switch_advantage_threshold": (
+            ESCAPE_MANEUVER_SWITCH_ADVANTAGE
+        ),
+        "escape_heading_lock_safety_override_count_by_target": (
+            escape_heading_lock_safety_override_counts
+        ),
+        "escape_heading_lock_safety_override_events": (
+            escape_heading_lock_safety_override_events
+        ),
         "corner_escape_call_count_by_target": dict(
             engine.enemy_corner_escape_call_counts
         ),
